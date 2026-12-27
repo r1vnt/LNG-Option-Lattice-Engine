@@ -494,6 +494,18 @@ def plot_day6_results(snap_root: Path, hist_dir: Path, figures_dir: Path) -> lis
             keep_otm_band=True,
             otm_forward_band=0.05,
         )
+        # Compact committed sample snapshots may hold only nearest expiries (< 7 DTE).
+        if len(cleaned) < 6:
+            cleaned, _ = clean_option_chain_with_log(
+                raw_f,
+                ticker=sym,
+                snapshot_date=meta.snapshot_date,
+                min_dte_days=1,
+                max_rel_spread=0.80,
+                far_strike_rel_spread=1.0,
+                require_traded_today=False,
+                keep_otm_band=False,
+            )
         div_df = load_dividend_schedule(sym, data_dir=snap_root) if has_divs else None
         if div_df is None and has_divs:
             p = hist_dir / "dividends" / f"{stem}_schedule.parquet"
@@ -668,14 +680,24 @@ def plot_day6_results(snap_root: Path, hist_dir: Path, figures_dir: Path) -> lis
             sp_i["ttf_usd_mmbtu"].apply(np.log).diff(), z_threshold=4.0
         )
 
-        sl_lng30 = min(lng_sl, key=lambda x: abs(x.maturity - 30.0 / 365.0))
-        sl_ung30 = min(ung_sl, key=lambda x: abs(x.maturity - 30.0 / 365.0))
+        sl_lng30 = min(lng_sl, key=lambda x: abs(x.maturity - 30.0 / 365.0)) if lng_sl else None
+        sl_ung30 = min(ung_sl, key=lambda x: abs(x.maturity - 30.0 / 365.0)) if ung_sl else None
+        lng_iv_v = (
+            float(svi_implied_vol(np.array([0.0]), sl_lng30)[0]) * 100.0
+            if sl_lng30 is not None
+            else float(np.nanmedian(lng_c["iv_model"]) * 100.0)
+        )
+        ung_iv_v = (
+            float(svi_implied_vol(np.array([0.0]), sl_ung30)[0]) * 100.0
+            if sl_ung30 is not None
+            else float(np.nanmedian(ung_c["iv_model"]) * 100.0)
+        )
         labels = ["LNG 30d IV", "LNG 20d RV", "LNG 60d RV", "UNG 30d IV", "HH 20d RV", "TTF 20d RV"]
         vals = [
-            float(svi_implied_vol(np.array([0.0]), sl_lng30)[0]) * 100.0,
+            lng_iv_v,
             float(lng_i["log_return"].rolling(20).std().iloc[-1] * math.sqrt(252) * 100.0),
             float(lng_i["log_return"].rolling(60).std().iloc[-1] * math.sqrt(252) * 100.0),
-            float(svi_implied_vol(np.array([0.0]), sl_ung30)[0]) * 100.0,
+            ung_iv_v,
             float(hh_f.rolling(20, min_periods=10).std().iloc[-1] * math.sqrt(252) * 100.0),
             float(ttf_f.rolling(20, min_periods=10).std().iloc[-1] * math.sqrt(252) * 100.0),
         ]
@@ -750,34 +772,38 @@ def plot_day6_results(snap_root: Path, hist_dir: Path, figures_dir: Path) -> lis
         saved.extend(save_figure(fig_v, "vol_tracking", figures_dir=figures_dir))
 
     # Chart 12: ung_term_smile.png
-    fig_u, (ux1, ux2) = plt.subplots(1, 2, figsize=(12.4, 4.6))
-    ts_t = [s.maturity for s in ung_sl]
-    ts_iv = [float(svi_implied_vol(np.array([0.0]), s)[0]) * 100.0 for s in ung_sl]
-    ux1.plot(ts_t, ts_iv, marker="o", color=PALETTE["ung"], linewidth=2.2)
-    ux1.set_title("UNG ATM Implied Vol Term Structure (Winter Peak → Summer Trough)")
-    ux1.set_xlabel("Time to Expiry (years)")
-    ux1.set_ylabel("ATM Implied Volatility (%)")
+    if ung_sl and spy_sl:
+        fig_u, (ux1, ux2) = plt.subplots(1, 2, figsize=(12.4, 4.6))
+        ts_t = [s.maturity for s in ung_sl]
+        ts_iv = [float(svi_implied_vol(np.array([0.0]), s)[0]) * 100.0 for s in ung_sl]
+        ux1.plot(ts_t, ts_iv, marker="o", color=PALETTE["ung"], linewidth=2.2)
+        ux1.set_title("UNG ATM Implied Vol Term Structure (Winter Peak → Summer Trough)")
+        ux1.set_xlabel("Time to Expiry (years)")
+        ux1.set_ylabel("ATM Implied Volatility (%)")
 
-    u_mid = min(ung_sl, key=lambda s: abs(s.maturity - 0.25))
-    s_mid = min(spy_sl, key=lambda s: abs(s.maturity - u_mid.maturity))
-    z_g = np.linspace(-1.5, 1.5, 81)
-    for lbl, sl, col in [
-        (f"UNG ({u_mid.expiry}, T={u_mid.maturity:.2f}y)", u_mid, PALETTE["ung"]),
-        (f"SPY ({s_mid.expiry}, T={s_mid.maturity:.2f}y)", s_mid, PALETTE["lng"]),
-    ]:
-        av = float(svi_implied_vol(np.array([0.0]), sl)[0])
-        ux2.plot(
-            z_g, svi_implied_vol(z_g * av * math.sqrt(sl.maturity), sl) / av, color=col, label=lbl
-        )
-    ux2.axvline(0.0, color=PALETTE["muted"], linestyle=":", linewidth=1.0)
-    ux2.axhline(1.0, color=PALETTE["muted"], linestyle=":", linewidth=1.0)
-    ux2.set_title("Normalised Smile Overlay: UNG Upside Skew vs SPY")
-    ux2.set_xlabel("Normalised Moneyness $k / (\\sigma_{\\mathrm{ATM}}\\sqrt{T})$")
-    ux2.set_ylabel("Relative IV $\\sigma(k) / \\sigma_{\\mathrm{ATM}}$")
-    ux2.legend(loc="upper center", fontsize=8.5)
-    fig_u.suptitle("UNG Winter Gas Risk: Term Structure & Positive Upside Skew vs SPY", y=1.02)
-    fig_u.tight_layout()
-    saved.extend(save_figure(fig_u, "ung_term_smile", figures_dir=figures_dir))
+        u_mid = min(ung_sl, key=lambda s: abs(s.maturity - 0.25))
+        s_mid = min(spy_sl, key=lambda s: abs(s.maturity - u_mid.maturity))
+        z_g = np.linspace(-1.5, 1.5, 81)
+        for lbl, sl, col in [
+            (f"UNG ({u_mid.expiry}, T={u_mid.maturity:.2f}y)", u_mid, PALETTE["ung"]),
+            (f"SPY ({s_mid.expiry}, T={s_mid.maturity:.2f}y)", s_mid, PALETTE["lng"]),
+        ]:
+            av = float(svi_implied_vol(np.array([0.0]), sl)[0])
+            ux2.plot(
+                z_g,
+                svi_implied_vol(z_g * av * math.sqrt(sl.maturity), sl) / av,
+                color=col,
+                label=lbl,
+            )
+        ux2.axvline(0.0, color=PALETTE["muted"], linestyle=":", linewidth=1.0)
+        ux2.axhline(1.0, color=PALETTE["muted"], linestyle=":", linewidth=1.0)
+        ux2.set_title("Normalised Smile Overlay: UNG Upside Skew vs SPY")
+        ux2.set_xlabel("Normalised Moneyness $k / (\\sigma_{\\mathrm{ATM}}\\sqrt{T})$")
+        ux2.set_ylabel("Relative IV $\\sigma(k) / \\sigma_{\\mathrm{ATM}}$")
+        ux2.legend(loc="upper center", fontsize=8.5)
+        fig_u.suptitle("UNG Winter Gas Risk: Term Structure & Positive Upside Skew vs SPY", y=1.02)
+        fig_u.tight_layout()
+        saved.extend(save_figure(fig_u, "ung_term_smile", figures_dir=figures_dir))
 
     # Bonus validation chart: spy_spx_validation.png
     common = sorted(set(s.expiry for s in spy_sl).intersection(s.expiry for s in spx_sl))
