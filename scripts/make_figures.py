@@ -285,7 +285,8 @@ def plot_speed_batch(results_dir: Path, figures_dir: Path, hw_footer: str) -> li
     ax2.legend(loc="upper right", fontsize=8.0)
 
     fig.suptitle(
-        "Pricing Throughput Scaling & CPU–GPU Crossover (American CRR + Discrete Dividends)", y=1.01
+        "Plain 12-Thread C++ Beats Eager PyTorch GPU Up to 100,000 Options (L1 Cache vs VRAM)",
+        y=1.01,
     )
     fig.text(0.5, -0.04, hw_footer, ha="center", fontsize=8.5, color=PALETTE["spx"])
     fig.tight_layout()
@@ -472,7 +473,9 @@ def plot_gas_and_betas(hist_dir: Path, figures_dir: Path) -> list[Path]:
     return saved
 
 
-def plot_day6_results(snap_root: Path, hist_dir: Path, figures_dir: Path) -> list[Path]:
+def plot_day6_results(
+    snap_root: Path, hist_dir: Path, figures_dir: Path, results_dir: Path | None = None
+) -> list[Path]:
     """Day 6: LNG early exercise premium & boundary, vol tracking, UNG term/smile, SPY/SPX check."""
     saved: list[Path] = []
     if not list_snapshot_dates(snap_root):
@@ -601,9 +604,9 @@ def plot_day6_results(snap_root: Path, hist_dir: Path, figures_dir: Path) -> lis
             label=f"{tag}: {sl.expiry} ({len(divs_t)} divs)",
         )
     ax_p.axvline(spot_lng, color=PALETTE["spx"], linestyle=":", label=f"Spot (${spot_lng:.2f})")
-    ax_p.set_title("Cheniere (LNG) American Call Early-Exercise Premium by Strike")
+    ax_p.set_title(r"Exercising Early Pays Only for February Options (\$18–\$29 / Contract ITM)")
     ax_p.set_xlabel("Strike Price ($)")
-    ax_p.set_ylabel("Early-Exercise Premium (cents)")
+    ax_p.set_ylabel("Early-Exercise Premium ($ per 100-share contract)")
     ax_p.legend(loc="upper right")
     saved.extend(save_figure(fig_p, "lng_exercise_premium", figures_dir=figures_dir))
 
@@ -655,8 +658,7 @@ def plot_day6_results(snap_root: Path, hist_dir: Path, figures_dir: Path) -> lis
             label=f"Current LNG Spot (${spot_lng:.2f})",
         )
         ax_b.set_title(
-            f"Cheniere Call Exercise Boundary $S^*(t_{{\\mathrm{{ex}}}}^-)$ "
-            f"Before {next_ex} (Exp {post_sl.expiry})"
+            f"Exercise Before {next_ex} Whenever Stock Sits Above $S^*$ (Exp {post_sl.expiry})"
         )
         ax_b.set_xlabel("Call Strike K ($)")
         ax_b.set_ylabel("Critical Stock Price $S^*$ ($)")
@@ -743,30 +745,89 @@ def plot_day6_results(snap_root: Path, hist_dir: Path, figures_dir: Path) -> lis
         vx1.set_title("30-Day ATM Implied Vol vs Realised Gas Volatilities")
         vx1.set_ylabel("Annualised Volatility (%)")
 
-        r2_l = ["Henry Hub\n(NG=F)", "Dutch TTF\n(TTF=F USD)", "US–Europe\nExport Spread"]
-        r2_v = [
-            float(b_last["r2_hh"]) * 100.0,
-            float(b_last["r2_ttf"]) * 100.0,
-            float(b_last["r2_sp"]) * 100.0,
-        ]
-        b2 = vx2.bar(
-            r2_l, r2_v, color=[PALETTE["ung"], PALETTE["ttf"], PALETTE["spread"]], width=0.52
+        reg_csv = (
+            results_dir / "gas_regressions_spy_controlled.csv" if results_dir is not None else None
         )
-        for br, vl in zip(b2, r2_v, strict=True):
-            vx2.text(
-                br.get_x() + br.get_width() / 2,
-                vl + 0.4,
-                f"{vl:.2f}%",
-                ha="center",
-                va="bottom",
-                fontsize=9.0,
-                fontweight="bold",
+        if reg_csv is not None and reg_csv.exists():
+            reg_df = pd.read_csv(reg_csv)
+            sub_r = reg_df[
+                (reg_df["horizon_days"] == 5) & (reg_df["sample"].str.contains("2022", na=False))
+            ]
+            if len(sub_r) >= 4:
+                r2_l = ["Henry Hub\n(+ SPY)", "Dutch TTF\n(+ SPY)", "Export Spread\n(+ SPY)"]
+                r2_v = [
+                    float(
+                        sub_r.loc[
+                            sub_r["model"].str.contains("Henry Hub"),
+                            "incremental_r2_above_spy_pct",
+                        ].iloc[0]
+                    ),
+                    float(
+                        sub_r.loc[
+                            sub_r["model"].str.contains("Dutch TTF"),
+                            "incremental_r2_above_spy_pct",
+                        ].iloc[0]
+                    ),
+                    float(
+                        sub_r.loc[
+                            sub_r["model"].str.contains("Export Spread"),
+                            "incremental_r2_above_spy_pct",
+                        ].iloc[0]
+                    ),
+                ]
+                b2 = vx2.bar(
+                    r2_l,
+                    r2_v,
+                    color=[PALETTE["ung"], PALETTE["ttf"], PALETTE["spread"]],
+                    width=0.52,
+                )
+                for br, vl in zip(b2, r2_v, strict=True):
+                    vx2.text(
+                        br.get_x() + br.get_width() / 2,
+                        vl + 0.4,
+                        f"+{vl:.2f}%",
+                        ha="center",
+                        va="bottom",
+                        fontsize=9.0,
+                        fontweight="bold",
+                    )
+                vx2.set_ylim(0, max(r2_v) * 1.28)
+                vx2.set_title(
+                    "5-Day Incremental $\\Delta R^2$ Above SPY (2022–2026, Timezone-Aligned)"
+                )
+                vx2.set_ylabel("Incremental $R^2$ Above SPY (%)")
+            else:
+                reg_csv = None
+
+        if reg_csv is None or not reg_csv.exists():
+            r2_l = ["Henry Hub\n(NG=F)", "Dutch TTF\n(TTF=F USD)", "US–Europe\nExport Spread"]
+            r2_v = [
+                float(b_last["r2_hh"]) * 100.0,
+                float(b_last["r2_ttf"]) * 100.0,
+                float(b_last["r2_sp"]) * 100.0,
+            ]
+            b2 = vx2.bar(
+                r2_l,
+                r2_v,
+                color=[PALETTE["ung"], PALETTE["ttf"], PALETTE["spread"]],
+                width=0.52,
             )
-        vx2.set_ylim(0, max(r2_v) * 1.25)
-        vx2.set_title(f"Rolling {win}-Day $R^2$ of Cheniere (LNG) Daily Returns")
-        vx2.set_ylabel("Explanatory Power $R^2$ (%)")
+            for br, vl in zip(b2, r2_v, strict=True):
+                vx2.text(
+                    br.get_x() + br.get_width() / 2,
+                    vl + 0.4,
+                    f"{vl:.2f}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=9.0,
+                    fontweight="bold",
+                )
+            vx2.set_ylim(0, max(r2_v) * 1.25)
+            vx2.set_title(f"Rolling {win}-Day $R^2$ of Cheniere (LNG) Daily Returns")
+            vx2.set_ylabel("Explanatory Power $R^2$ (%)")
         fig_v.suptitle(
-            "Cheniere Volatility & Return Tracking: Henry Hub vs TTF vs Export Spread", y=1.02
+            "Cheniere Moves With European Gas, Not US Gas — Even After Controlling for SPY",
+            y=1.02,
         )
         fig_v.tight_layout()
         saved.extend(save_figure(fig_v, "vol_tracking", figures_dir=figures_dir))
@@ -873,6 +934,91 @@ def plot_day6_results(snap_root: Path, hist_dir: Path, figures_dir: Path) -> lis
     return saved
 
 
+def plot_hedging_backtest(results_dir: Path, figures_dir: Path) -> list[Path]:
+    """Extension: Tree AAD vs Black-Scholes delta-hedging around Cheniere ex-dividend dates."""
+    h_path = results_dir / "hedging_backtest_historical.csv"
+    m_path = results_dir / "hedging_backtest_mc.csv"
+    if not (h_path.exists() and m_path.exists()):
+        return []
+    hist = pd.read_csv(h_path)
+    mc = pd.read_csv(m_path)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.6, 4.6))
+
+    # Left panel: historical quarterly ex-dates where early exercise actually triggered
+    ex_hist = hist[hist["exercised_early"].astype(bool)].copy()
+    x_idx = np.arange(len(ex_hist))
+    width = 0.36
+    ax1.bar(
+        x_idx - width / 2,
+        ex_hist["abs_err_tree_usd"],
+        width=width,
+        color=PALETTE["lng"],
+        label=f"Tree AAD (MAE ${ex_hist['abs_err_tree_usd'].mean():.2f})",
+    )
+    ax1.bar(
+        x_idx + width / 2,
+        ex_hist["abs_err_bs_usd"],
+        width=width,
+        color=PALETTE["ung"],
+        label=f"Black–Scholes (MAE ${ex_hist['abs_err_bs_usd'].mean():.2f})",
+    )
+    ax1.set_xticks(x_idx)
+    ax1.set_xticklabels(
+        [str(d)[:7] for d in ex_hist["ex_date"]], rotation=25, ha="right", fontsize=8.5
+    )
+    ax1.set_title("Historical Ex-Date Early-Exercise Quarters (6 / 12, 2024–2026)")
+    ax1.set_xlabel("Cheniere Ex-Dividend Quarter")
+    ax1.set_ylabel("Absolute Hedging Error ($ / 100-share contract)")
+    ax1.legend(loc="upper left", fontsize=8.5)
+
+    # Right panel: 150 Monte Carlo Feb-2027 paths (exercised subset)
+    mc_ex = mc[mc["exercised_early"].astype(bool)]
+    lo = min(
+        float(mc_ex["pnl_tree_usd_contract"].quantile(0.02)),
+        float(mc_ex["pnl_bs_usd_contract"].quantile(0.02)),
+    )
+    hi = max(
+        float(mc_ex["pnl_tree_usd_contract"].quantile(0.98)),
+        float(mc_ex["pnl_bs_usd_contract"].quantile(0.98)),
+    )
+    bins = np.linspace(lo, hi, 24)
+    ax2.hist(
+        mc_ex["pnl_tree_usd_contract"],
+        bins=bins,
+        alpha=0.65,
+        color=PALETTE["lng"],
+        label=(
+            f"Tree AAD (mean \\${mc_ex['pnl_tree_usd_contract'].mean():+.2f}, "
+            f"MAE \\${mc_ex['abs_err_tree_usd'].mean():.2f})"
+        ),
+    )
+    ax2.hist(
+        mc_ex["pnl_bs_usd_contract"],
+        bins=bins,
+        alpha=0.50,
+        color=PALETTE["ung"],
+        label=(
+            f"Black–Scholes (mean \\${mc_ex['pnl_bs_usd_contract'].mean():+.2f}, "
+            f"MAE \\${mc_ex['abs_err_bs_usd'].mean():.2f})"
+        ),
+    )
+    ax2.axvline(0.0, color=PALETTE["spx"], linestyle=":", linewidth=1.2)
+    ax2.set_title(
+        f"Monte Carlo Feb-2027 Early-Exercise Paths (n = {len(mc_ex)} / {len(mc)}, K = \\$280)"
+    )
+    ax2.set_xlabel("Short-Call Hedged P&L ($ per 100-share contract)")
+    ax2.set_ylabel("Path Count")
+    ax2.legend(loc="upper left", fontsize=8.0)
+
+    fig.suptitle(
+        "Tree AAD Delta-Hedging Tracks Early Exercise Cleanly Through Cheniere Ex-Dates",
+        y=1.02,
+    )
+    fig.tight_layout()
+    return save_figure(fig, "hedging_backtest", figures_dir=figures_dir)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Regenerate every canonical chart in figures/.")
     parser.add_argument("--results-dir", type=Path, default=REPO_ROOT / "benchmarks" / "results")
@@ -893,7 +1039,8 @@ def main(argv: list[str] | None = None) -> int:
         lambda: plot_memory_checkpoint(args.results_dir, args.figures_dir, hw_footer),
         lambda: plot_convergence_vol(args.results_dir, args.figures_dir, hw_footer),
         lambda: plot_gas_and_betas(hist_dir, args.figures_dir),
-        lambda: plot_day6_results(snap_root, hist_dir, args.figures_dir),
+        lambda: plot_day6_results(snap_root, hist_dir, args.figures_dir, args.results_dir),
+        lambda: plot_hedging_backtest(args.results_dir, args.figures_dir),
     ):
         generated.extend(builder())
 

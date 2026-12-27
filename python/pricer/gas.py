@@ -124,6 +124,112 @@ def compute_multivariate_rolling_betas(
     return pd.DataFrame(rows, index=aligned.index, columns=result_cols)
 
 
+def run_spy_controlled_gas_regressions(
+    lng_returns: pd.Series,
+    spy_returns: pd.Series,
+    hh_returns: pd.Series,
+    ttf_returns: pd.Series,
+    spread_changes: pd.Series,
+    *,
+    horizons: tuple[int, ...] = (1, 2, 5),
+) -> pd.DataFrame:
+    """Regress Cheniere (LNG) returns on SPY + gas factors over 1d, 2d, and 5d horizons.
+
+    Multi-day horizons (2d, 5d) resolve the timezone mismatch between European TTF settlement
+    (~17:00 CET) and New York equity close (16:00 EST). Including ``SPY`` isolates gas-market
+    exposure from broad US equity-market beta, reporting incremental R^2 above SPY alone.
+    """
+    df = pd.concat(
+        [
+            lng_returns.rename("lng"),
+            spy_returns.rename("spy"),
+            hh_returns.rename("hh"),
+            ttf_returns.rename("ttf"),
+            spread_changes.rename("spread"),
+        ],
+        axis=1,
+        join="inner",
+    ).dropna()
+
+    def _ols(y: np.ndarray, cols: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray, float]:
+        x = np.column_stack([np.ones(len(y))] + cols)
+        coef, *_ = np.linalg.lstsq(x, y, rcond=None)
+        resid = y - x @ coef
+        ss_res = float(np.sum(resid * resid))
+        ss_tot = float(np.sum((y - y.mean()) ** 2))
+        r2 = 1.0 - ss_res / ss_tot if ss_tot > 1e-18 else float("nan")
+        dof = max(len(y) - x.shape[1], 1)
+        s2 = ss_res / dof
+        cov = s2 * np.linalg.pinv(x.T @ x)
+        se = np.sqrt(np.maximum(np.diag(cov), 1e-30))
+        t_stats = coef / se
+        return coef, t_stats, r2
+
+    rows: list[dict[str, object]] = []
+    for h in horizons:
+        # Non-overlapping h-day sums eliminate overlapping-window autocorrelation in t-stats.
+        agg = df.rolling(h).sum().iloc[h - 1 :: h].dropna()
+        y = agg["lng"].to_numpy(dtype=np.float64)
+        spy = agg["spy"].to_numpy(dtype=np.float64)
+        hh = agg["hh"].to_numpy(dtype=np.float64)
+        ttf = agg["ttf"].to_numpy(dtype=np.float64)
+        sp = agg["spread"].to_numpy(dtype=np.float64)
+
+        _, _, r2_spy_only = _ols(y, [spy])
+
+        for name, fac in [
+            ("SPY only (market baseline)", None),
+            ("Henry Hub (NG=F, + SPY control)", hh),
+            ("Dutch TTF (TTF=F USD, + SPY control)", ttf),
+            ("Export Spread change (+ SPY control)", sp),
+        ]:
+            if fac is None:
+                c, t, r2 = _ols(y, [spy])
+                rows.append(
+                    {
+                        "horizon_days": h,
+                        "n_obs": int(len(y)),
+                        "model": name,
+                        "beta_spy": round(float(c[1]), 4),
+                        "beta_factor": float("nan"),
+                        "t_stat_factor": float("nan"),
+                        "r2_total_pct": round(r2 * 100.0, 2),
+                        "incremental_r2_above_spy_pct": 0.0,
+                    }
+                )
+            else:
+                c, t, r2 = _ols(y, [spy, fac])
+                rows.append(
+                    {
+                        "horizon_days": h,
+                        "n_obs": int(len(y)),
+                        "model": name,
+                        "beta_spy": round(float(c[1]), 4),
+                        "beta_factor": round(float(c[2]), 4),
+                        "t_stat_factor": round(float(t[2]), 2),
+                        "r2_total_pct": round(r2 * 100.0, 2),
+                        "incremental_r2_above_spy_pct": round((r2 - r2_spy_only) * 100.0, 2),
+                    }
+                )
+
+        # Joint model: SPY + Henry Hub + Dutch TTF
+        c_j, t_j, r2_j = _ols(y, [spy, hh, ttf])
+        rows.append(
+            {
+                "horizon_days": h,
+                "n_obs": int(len(y)),
+                "model": "Joint: SPY + HH + TTF (TTF coef shown)",
+                "beta_spy": round(float(c_j[1]), 4),
+                "beta_factor": round(float(c_j[3]), 4),
+                "t_stat_factor": round(float(t_j[3]), 2),
+                "r2_total_pct": round(r2_j * 100.0, 2),
+                "incremental_r2_above_spy_pct": round((r2_j - r2_spy_only) * 100.0, 2),
+            }
+        )
+
+    return pd.DataFrame(rows)
+
+
 __all__ = [
     "AsianBasisDiagnostics",
     "DEFAULT_BRENT_LNG_SLOPE",
@@ -141,4 +247,5 @@ __all__ = [
     "fetch_imf_global_lng_benchmarks",
     "filter_first_of_month_roll_jumps",
     "flag_roll_day_returns",
+    "run_spy_controlled_gas_regressions",
 ]

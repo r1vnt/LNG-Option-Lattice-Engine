@@ -50,6 +50,7 @@ from pricer.dividends import (  # noqa: E402
     dividends_to_padded_tensors,
     project_quarterly_dividends,
 )
+from pricer.exdiv_tracker import analyze_missed_exdiv_exercise  # noqa: E402
 from pricer.forward import (  # noqa: E402
     attach_implied_forwards,
     compare_forward_vs_dividends,
@@ -65,8 +66,14 @@ from pricer.gas import (  # noqa: E402
     convert_ttf_to_usd_mmbtu,
     detect_futures_roll_days,
     filter_first_of_month_roll_jumps,
+    run_spy_controlled_gas_regressions,
 )
 from pricer.greeks import autodiff_greeks  # noqa: E402
+from pricer.hedging import (  # noqa: E402
+    run_historical_lng_hedging_backtest,
+    run_monte_carlo_exdiv_hedging,
+    simulate_exdiv_hedge_path,
+)
 from pricer.implied_vol import implied_vol_cpp, implied_vol_torch  # noqa: E402
 from pricer.plots import PALETTE, apply_plot_style, save_figure  # noqa: E402
 from pricer.surface import (  # noqa: E402
@@ -89,6 +96,7 @@ __all__ = [
     "Underlying",
     "UnderlyingRegistry",
     "__version__",
+    "analyze_missed_exdiv_exercise",
     "apply_plot_style",
     "attach_implied_forwards",
     "autodiff_greeks",
@@ -133,7 +141,11 @@ __all__ = [
     "project_quarterly_dividends",
     "resolve_device",
     "resolve_dtype",
+    "run_historical_lng_hedging_backtest",
+    "run_monte_carlo_exdiv_hedging",
+    "run_spy_controlled_gas_regressions",
     "save_figure",
+    "simulate_exdiv_hedge_path",
     "smooth_max",
     "svi_implied_vol",
     "svi_total_variance",

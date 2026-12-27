@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LNG Option Lattice Engine — Interactive Explorer</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --orange: #f97316;
+      --teal: #10b981;
+      --purple: #c084fc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      padding: 1.8rem 2rem 1.2rem;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(135deg, #0f172a 0%, #0b1120 100%);
+    }
+    header h1 { margin: 0 0 0.35rem; font-size: 1.65rem; color: #f8fafc; }
+    header p { margin: 0; color: var(--muted); max-width: 900px; font-size: 0.95rem; }
+    .container { max-width: 1220px; margin: 0 auto; padding: 1.5rem 1.5rem 3rem; }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 1rem;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.1rem 1.25rem;
+      margin-bottom: 1.4rem;
+    }
+    .control label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.35rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .control select, .control input[type="range"] { width: 100%; }
+    select {
+      background: #0b1120;
+      color: var(--text);
+      border: 1px solid #374151;
+      border-radius: 8px;
+      padding: 0.45rem 0.6rem;
+      font-size: 0.92rem;
+    }
+    .val-badge { float: right; color: var(--accent); font-weight: 600; font-family: ui-monospace, monospace; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.4rem;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem 1.15rem;
+    }
+    .kpi .k-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .k-val { font-size: 1.45rem; font-weight: 700; margin-top: 0.25rem; color: #f8fafc; }
+    .kpi .k-sub { font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 1.25rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.15rem 1.25rem;
+    }
+    .card h2 { margin: 0 0 0.2rem; font-size: 1.05rem; color: #f8fafc; }
+    .card p.sub { margin: 0 0 0.85rem; font-size: 0.82rem; color: var(--muted); }
+    canvas { width: 100% !important; height: 290px !important; }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.8rem;
+      padding: 1.2rem;
+      border-top: 1px solid var(--border);
+    }
+    a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>LNG Option Lattice Engine — Interactive Smile &amp; Early-Exercise Explorer</h1>
+    <p>Explore calibrated SVI volatility smiles (2026-12-26 snapshot), live discrete-dividend American call early-exercise premia ($ per 100-share contract) via an in-browser CRR escrowed-dividend binomial pricer, and SPY-controlled gas regressions.</p>
+  </header>
+
+  <div class="container">
+    <div class="controls">
+      <div class="control">
+        <label>Underlying Ticker</label>
+        <select id="tickerSelect">
+          <option value="LNG" selected>LNG — Cheniere Energy ($314.60, American)</option>
+          <option value="UNG">UNG — US Natural Gas ETF ($10.13, American)</option>
+          <option value="SPY">SPY — S&amp;P 500 ETF ($740.23, American)</option>
+          <option value="SPX">^SPX — S&amp;P 500 Index (7,430.93, European)</option>
+        </select>
+      </div>
+      <div class="control">
+        <label>Cheniere Quarterly Dividend <span class="val-badge" id="divVal">$0.625</span></label>
+        <input id="divSlider" type="range" min="0.25" max="2.50" step="0.025" value="0.625" />
+      </div>
+      <div class="control">
+        <label>Days After Ex-Date to Expiry <span class="val-badge" id="remVal">10 d</span></label>
+        <input id="remSlider" type="range" min="2" max="90" step="1" value="10" />
+      </div>
+      <div class="control">
+        <label>Inspect Call Strike (% of Spot) <span class="val-badge" id="kVal">89% ($280)</span></label>
+        <input id="kSlider" type="range" min="70" max="110" step="1" value="89" />
+      </div>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi">
+        <div class="k-label">Selected Call Early-Ex Premium</div>
+        <div class="k-val" id="kpiPrem">$18.30 / contract</div>
+        <div class="k-sub" id="kpiPremSub">American − European (100 shares)</div>
+      </div>
+      <div class="kpi">
+        <div class="k-label">Critical Exercise Boundary S*</div>
+        <div class="k-val" id="kpiBnd">$300.80</div>
+        <div class="k-sub" id="kpiBndSub">Exercise day before ex-date if S &gt; S*</div>
+      </div>
+      <div class="kpi">
+        <div class="k-label">Selected Ticker 30d ATM IV</div>
+        <div class="k-val" id="kpiIv">24.8%</div>
+        <div class="k-sub" id="kpiIvSub">Calibrated SVI surface (2026-12-26)</div>
+      </div>
+      <div class="kpi">
+        <div class="k-label">5-Day Incremental R² Above SPY</div>
+        <div class="k-val">+14.8% TTF vs +4.7% HH</div>
+        <div class="k-sub">2022–2026 non-overlapping weekly returns</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2 id="smileTitle">Calibrated SVI Volatility Smile — LNG</h2>
+        <p class="sub">Total variance w(k) = a + b(ρ(k−m) + √((k−m)² + σ²)) against log-forward moneyness ln(K/F).</p>
+        <canvas id="smileChart"></canvas>
+      </div>
+      <div class="card">
+        <h2>Exercising Early Pays Only Near an Ex-Dividend Date</h2>
+        <p class="sub">Live CRR escrowed-dividend binomial pricer (N = 120): American − European call premium ($ per 100-share contract).</p>
+        <canvas id="premChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    Powered by calibrated parameters from <strong>LNG Option Lattice Engine (v1.0)</strong> &middot;
+    <a href="https://github.com/r1vnt/LNG-Option-Lattice-Engine">GitHub Repository</a> &middot;
+    Single-day holiday snapshot (2026-12-26); re-run with normal January sessions for updated smiles.
+  </footer>
+
+  <script>
+    // Calibrated SVI slices from benchmarks/results/calibration_fit_errors.csv (2026-12-26)
+    const SVI_DATA = {
+      LNG: {
+        name: "LNG — Cheniere Energy", spot: 314.60, atm30: "24.8%",
+        slices: [
+          { exp: "2027-01-22 (T=0.07y)", T: 0.0740, a: -0.001554, b: 0.071148, rho: 0.0089, m: 0.0019, s: 0.0858, color: "#38bdf8" },
+          { exp: "2027-02-19 (T=0.15y)", T: 0.1507, a: -0.096139, b: 0.221480, rho: -0.0749, m: 0.0106, s: 0.4807, color: "#10b981" },
+          { exp: "2027-06-17 (T=0.47y)", T: 0.4740, a: -1.725440, b: 2.197956, rho: -0.8199, m: -2.0, s: 1.4032, color: "#f97316" }
+        ]
+      },
+      UNG: {
+        name: "UNG — US Natural Gas ETF", spot: 10.13, atm30: "80.0%",
+        slices: [
+          { exp: "2027-01-22 (T=0.07y)", T: 0.0740, a: 0.038650, b: 0.056483, rho: 0.9990, m: -0.0765, s: 0.0003, color: "#f97316" },
+          { exp: "2027-02-19 (T=0.15y)", T: 0.1507, a: -0.176852, b: 1.800164, rho: 0.9646, m: 1.2163, s: 0.4871, color: "#38bdf8" },
+          { exp: "2027-04-16 (T=0.30y)", T: 0.3041, a: -0.930163, b: 2.111675, rho: 0.8828, m: 1.6976, s: 1.0360, color: "#10b981" }
+        ]
+      },
+      SPY: {
+        name: "SPY — S&P 500 ETF", spot: 740.23, atm30: "14.2%",
+        slices: [
+          { exp: "2027-02-19 (T=0.15y)", T: 0.1507, a: -0.030396, b: 0.151622, rho: 0.2466, m: 0.0676, s: 0.2263, color: "#38bdf8" },
+          { exp: "2027-03-19 (T=0.23y)", T: 0.2274, a: -0.035827, b: 0.168003, rho: 0.1773, m: 0.0614, s: 0.2358, color: "#10b981" },
+          { exp: "2027-04-16 (T=0.30y)", T: 0.3041, a: -0.017899, b: 0.197340, rho: 0.3235, m: 0.0643, s: 0.1595, color: "#f97316" }
+        ]
+      },
+      SPX: {
+        name: "^SPX — S&P 500 Index", spot: 7430.93, atm30: "13.6%",
+        slices: [
+          { exp: "2027-01-15 (T=0.05y)", T: 0.0548, a: 0.000240, b: 0.028852, rho: -0.9974, m: -0.0786, s: 0.0702, color: "#38bdf8" },
+          { exp: "2027-02-19 (T=0.15y)", T: 0.1507, a: 0.000242, b: 0.041575, rho: -0.9818, m: -0.0631, s: 0.1100, color: "#10b981" },
+          { exp: "2027-04-16 (T=0.30y)", T: 0.3041, a: -0.020275, b: 0.104325, rho: -0.1341, m: 0.0769, s: 0.2352, color: "#f97316" }
+        ]
+      }
+    };
+
+    function sviVol(k, sl) {
+      const dk = k - sl.m;
+      const w = Math.max(sl.a + sl.b * (sl.rho * dk + Math.sqrt(dk * dk + sl.s * sl.s)), 1e-6);
+      return Math.sqrt(w / sl.T) * 100.0;
+    }
+
+    // Escrowed-dividend CRR binomial call pricer in JS (matches C++ engine)
+    function priceCallCRR(S, K, T, r, vol, tEx, divAmt, american, N = 120) {
+      const hasDiv = divAmt > 0 && tEx > 0 && tEx <= T;
+      const pv0 = hasDiv ? divAmt * Math.exp(-r * tEx) : 0.0;
+      const sStar = Math.max(S - pv0, 1e-6);
+      const dt = T / N;
+      const u = Math.exp(vol * Math.sqrt(dt));
+      const d = 1.0 / u;
+      const ratio = u / d;
+      const disc = Math.exp(-r * dt);
+      const p = (Math.exp(r * dt) - d) / (u - d);
+      const omp = 1.0 - p;
+      const vals = new Float64Array(N + 1);
+      let sj = sStar * Math.pow(d, N);
+      for (let j = 0; j <= N; j++) {
+        vals[j] = Math.max(sj - K, 0.0);
+        sj *= ratio;
+      }
+      for (let k = N - 1; k >= 0; k--) {
+        const tk = k * dt;
+        const pvRem = (hasDiv && tk < tEx) ? divAmt * Math.exp(-r * (tEx - tk)) : 0.0;
+        let sn = sStar * Math.pow(d, k);
+        for (let j = 0; j <= k; j++) {
+          const cont = disc * (p * vals[j + 1] + omp * vals[j]);
+          if (american) {
+            const ex = sn + pvRem - K;
+            vals[j] = ex > cont ? ex : cont;
+            sn *= ratio;
+          } else {
+            vals[j] = cont;
+          }
+        }
+      }
+      return vals[0];
+    }
+
+    function criticalSpotPreEx(K, remT, r, vol, divAmt) {
+      let lo = K + 1e-3, hi = 4000.0;
+      const adv = (sp) => (sp - K) - priceCallCRR(sp - divAmt, K, remT, r, vol, -1, 0, true, 80);
+      if (adv(hi) <= 0) return null;
+      for (let it = 0; it < 32; it++) {
+        const mid = 0.5 * (lo + hi);
+        if (adv(mid) > 0) hi = mid; else lo = mid;
+      }
+      return 0.5 * (lo + hi);
+    }
+
+    const smileChart = new Chart(document.getElementById("smileChart"), {
+      type: "line",
+      data: { labels: [], datasets: [] },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#e5e7eb" } } },
+        scales: {
+          x: { title: { display: true, text: "Log-Forward Moneyness ln(K/F)", color: "#9ca3af" }, ticks: { color: "#9ca3af" }, grid: { color: "#1f2937" } },
+          y: { title: { display: true, text: "Implied Volatility (%)", color: "#9ca3af" }, ticks: { color: "#9ca3af" }, grid: { color: "#1f2937" } }
+        }
+      }
+    });
+
+    const premChart = new Chart(document.getElementById("premChart"), {
+      type: "line",
+      data: { labels: [], datasets: [] },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#e5e7eb" } } },
+        scales: {
+          x: { title: { display: true, text: "Call Strike ($)", color: "#9ca3af" }, ticks: { color: "#9ca3af" }, grid: { color: "#1f2937" } },
+          y: { title: { display: true, text: "Early-Exercise Premium ($ / contract)", color: "#9ca3af" }, ticks: { color: "#9ca3af" }, grid: { color: "#1f2937" } }
+        }
+      }
+    });
+
+    function updateAll() {
+      const sym = document.getElementById("tickerSelect").value;
+      const divAmt = parseFloat(document.getElementById("divSlider").value);
+      const remDays = parseInt(document.getElementById("remSlider").value, 10);
+      const kPct = parseInt(document.getElementById("kSlider").value, 10);
+
+      const spotLNG = 314.60, r = 0.043, vol = 0.2642, tEx = 45.0 / 365.0;
+      const T = (45.0 + remDays) / 365.0;
+      const Ksel = Math.round(spotLNG * kPct / 100.0);
+
+      document.getElementById("divVal").textContent = `$${divAmt.toFixed(3)}`;
+      document.getElementById("remVal").textContent = `${remDays} d`;
+      document.getElementById("kVal").textContent = `${kPct}% ($${Ksel})`;
+
+      // Smile chart
+      const info = SVI_DATA[sym];
+      document.getElementById("smileTitle").textContent = `Calibrated SVI Volatility Smile — ${info.name}`;
+      document.getElementById("kpiIv").textContent = info.atm30;
+      const ks = [];
+      for (let i = -20; i <= 20; i++) ks.push((i * 0.015).toFixed(2));
+      smileChart.data.labels = ks;
+      smileChart.data.datasets = info.slices.map(sl => ({
+        label: sl.exp,
+        data: ks.map(kv => sviVol(parseFloat(kv), sl)),
+        borderColor: sl.color,
+        borderWidth: 2.2,
+        pointRadius: 0,
+        tension: 0.2
+      }));
+      smileChart.update();
+
+      // Early exercise chart on Cheniere
+      const kGrid = [];
+      const pPost = [];
+      const pBefore = [];
+      for (let k = 220; k <= 360; k += 5) {
+        kGrid.push(`$${k}`);
+        const pa = priceCallCRR(spotLNG, k, T, r, vol, tEx, divAmt, true);
+        const pe = priceCallCRR(spotLNG, k, T, r, vol, tEx, divAmt, false);
+        pPost.push((pa - pe) * 100.0);
+        pBefore.push(0.0);
+      }
+      premChart.data.labels = kGrid;
+      premChart.data.datasets = [
+        { label: `Expiring ${remDays}d after ex-date ($/contract)`, data: pPost, borderColor: "#38bdf8", backgroundColor: "rgba(56,189,248,0.14)", fill: true, borderWidth: 2.3, pointRadius: 0 },
+        { label: "Expiring before ex-date ($0/contract)", data: pBefore, borderColor: "#6b7280", borderDash: [5, 5], borderWidth: 1.6, pointRadius: 0 }
+      ];
+      premChart.update();
+
+      // KPIs for selected strike
+      const paSel = priceCallCRR(spotLNG, Ksel, T, r, vol, tEx, divAmt, true);
+      const peSel = priceCallCRR(spotLNG, Ksel, T, r, vol, tEx, divAmt, false);
+      const premUsd = (paSel - peSel) * 100.0;
+      document.getElementById("kpiPrem").textContent = `$${premUsd.toFixed(2)} / contract`;
+      const sStar = criticalSpotPreEx(Ksel, remDays / 365.0, r, vol, divAmt);
+      document.getElementById("kpiBnd").textContent = sStar ? `$${sStar.toFixed(2)}` : "Never optimal";
+      document.getElementById("kpiBndSub").textContent = sStar
+        ? (spotLNG > sStar ? `Spot ($314.60) > S* — exercise optimal!` : `Spot ($314.60) < S* — hold call`)
+        : "Merton bound: dividend < forgone interest";
+    }
+
+    ["tickerSelect", "divSlider", "remSlider", "kSlider"].forEach(id => {
+      document.getElementById(id).addEventListener("input", updateAll);
+    });
+    updateAll();
+  </script>
+</body>
+</html>

@@ -373,7 +373,8 @@ def calibrate_svi_slice_torch(
     )
 
     if vega_weights is None:
-        # Compute initial vega weights from one autodiff pass at init_iv
+        # Compute dimensionless 1 / vega^2 weights so loss is in squared implied-vol units
+        # across underlyings from UNG ($10) to ^SPX (7,430).
         sig0 = torch.full((n,), max(init_iv, 0.05), device=device, dtype=dtype, requires_grad=True)
         p0 = price_tree_torch(
             spots,
@@ -388,13 +389,26 @@ def calibrate_svi_slice_torch(
             div_amounts=div_a,
             steps=steps,
             method=tree_method,
-            smooth_max_temp=smooth_max_temp,
+            smooth_max_temp=None,
         )
         v0 = torch.autograd.grad(p0.sum(), (sig0,))[0].detach().abs()
-        w_obs = 1.0 / torch.clamp(v0, min=1e-2) ** 2
+        spot_scale = float(spots.mean().item())
+        vega_floor = max(1e-3 * spot_scale * math.sqrt(max(maturity, 1e-4)), 1e-3)
+        w_obs = 1.0 / torch.clamp(v0, min=vega_floor) ** 2
     else:
         w_obs = vega_weights.detach().to(device=device, dtype=dtype)
-    w_obs = w_obs / torch.clamp(w_obs.mean(), min=1e-12)
+
+    # Scale smooth-max temperature proportionally to spot (and disable on European options).
+    any_amer = (
+        bool(is_american.any().item())
+        if isinstance(is_american, torch.Tensor)
+        else bool(is_american)
+    )
+    eff_smooth_temp = (
+        smooth_max_temp * max(float(spots.mean().item()) / 100.0, 0.1)
+        if (any_amer and smooth_max_temp is not None and smooth_max_temp > 0.0)
+        else None
+    )
 
     k_grid = torch.linspace(
         min(-0.8, float(log_moneyness.min().item()) - 0.2),
@@ -405,19 +419,17 @@ def calibrate_svi_slice_torch(
     )
 
     w0 = max(init_iv * init_iv * maturity, 1e-4)
-    # Parameterize `a` in units of w0 so Adam step size is scale-invariant across maturities/spots.
-    p_a_scale = torch.tensor(0.6, device=device, dtype=dtype, requires_grad=True)
-    p_log_b = torch.tensor(
-        math.log(max(0.25 * w0, 1e-3)), device=device, dtype=dtype, requires_grad=True
-    )
+    # Parameterize `a` and `b` relative to w0 so gradients and Adam steps are scale-invariant.
+    p_a_scale = torch.tensor(0.85, device=device, dtype=dtype, requires_grad=True)
+    p_log_b_scale = torch.tensor(math.log(0.25), device=device, dtype=dtype, requires_grad=True)
     p_atanh_rho = torch.tensor(-0.2, device=device, dtype=dtype, requires_grad=True)
     p_m = torch.tensor(0.0, device=device, dtype=dtype, requires_grad=True)
     p_log_s = torch.tensor(math.log(0.15), device=device, dtype=dtype, requires_grad=True)
-    params = [p_a_scale, p_log_b, p_atanh_rho, p_m, p_log_s]
+    params = [p_a_scale, p_log_b_scale, p_atanh_rho, p_m, p_log_s]
 
     def _unpack() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         a = w0 * p_a_scale
-        b = torch.exp(torch.clamp(p_log_b, min=-10.0, max=3.0))
+        b = w0 * torch.exp(torch.clamp(p_log_b_scale, min=-8.0, max=4.0))
         rho = 0.995 * torch.tanh(p_atanh_rho)
         m = torch.clamp(p_m, min=-1.5, max=1.5)
         s = torch.exp(torch.clamp(p_log_s, min=-6.0, max=1.5))
@@ -442,7 +454,7 @@ def calibrate_svi_slice_torch(
             div_amounts=div_a,
             steps=steps,
             method=tree_method,
-            smooth_max_temp=smooth_max_temp,
+            smooth_max_temp=eff_smooth_temp,
         )
         loss = torch.mean(w_obs * (pred - market_prices) ** 2)
 
@@ -474,8 +486,8 @@ def calibrate_svi_slice_torch(
             params,
             lr=1.0,
             max_iter=lbfgs_steps,
-            tolerance_grad=1e-7,
-            tolerance_change=1e-9,
+            tolerance_grad=1e-11,
+            tolerance_change=1e-13,
             line_search_fn="strong_wolfe",
         )
 
@@ -602,10 +614,10 @@ def calibrate_svi_slice_nelder_mead_cpp(
             cpp_method,
             num_threads,
         )
-        w_obs = 1.0 / np.maximum(np.abs(aad0["vega"]), 1e-2) ** 2
+        vega_floor = max(1e-3 * float(np.mean(s_arr)) * math.sqrt(max(maturity, 1e-4)), 1e-3)
+        w_obs = 1.0 / np.maximum(np.abs(aad0["vega"]), vega_floor) ** 2
     else:
         w_obs = np.asarray(vega_weights, dtype=np.float64)
-    w_obs = w_obs / max(float(np.mean(w_obs)), 1e-12)
 
     k_grid = np.linspace(
         min(-0.8, float(lm_arr.min()) - 0.2), max(0.8, float(lm_arr.max()) + 0.2), 81
