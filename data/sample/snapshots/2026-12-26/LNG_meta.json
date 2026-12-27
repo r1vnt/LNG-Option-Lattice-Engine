@@ -1,0 +1,30 @@
+{
+  "ticker": "LNG",
+  "file_stem": "LNG",
+  "option_style": "american",
+  "spot": 314.6000061035156,
+  "timestamp": "2026-12-27T01:21:27.826286Z",
+  "snapshot_date": "2026-12-26",
+  "irx": {
+    "symbol": "^IRX",
+    "source": "yfinance:^IRX",
+    "as_of": "2026-12-24",
+    "rate_pct": 4.329999923706055,
+    "rate_decimal": 0.043299999237060544,
+    "rate_continuous": 0.042388765760511385
+  },
+  "ng_f": 3.444000005722046,
+  "ttf_f": 63.84000015258789,
+  "eurusd_x": 1.0704,
+  "ttf_usd_mmbtu": 20.027648347986542,
+  "hh_multiplier": 1.15,
+  "export_spread_usd_mmbtu": 16.06704834140619,
+  "expiries": [
+    "2026-12-31",
+    "2027-01-08"
+  ],
+  "filter_traded_today": false,
+  "total_contracts_raw": 132,
+  "contracts_kept": 132,
+  "stale_contracts_dropped": 0
+}

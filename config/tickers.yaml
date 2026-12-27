@@ -1,0 +1,110 @@
+# Market data universe for the US LNG Option Lattice Engine (all keyless via yfinance)
+
+constants:
+  mwh_to_mmbtu: 3.412
+  default_hh_multiplier: 1.15
+  default_brent_lng_slope: 0.125
+  fred_dgs3mo_csv_url: "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO"
+
+option_underlyings:
+  - symbol: "LNG"
+    file_stem: "LNG"
+    name: "Cheniere Energy"
+    asset_class: "equity"
+    units: "USD per share"
+    exercise_style: "american"
+    settlement: "physical"
+    dividend_source: "yfinance"
+    snapshot: true
+    used_for: "Headline underlying: discrete dividends, early exercise, gas exposure"
+
+  - symbol: "UNG"
+    file_stem: "UNG"
+    name: "US natural gas ETF"
+    asset_class: "etf"
+    units: "USD per share"
+    exercise_style: "american"
+    settlement: "physical"
+    dividend_source: "none"
+    snapshot: true
+    used_for: "Feedgas volatility, implied carry, winter term structure"
+
+  - symbol: "SPY"
+    file_stem: "SPY"
+    name: "S&P 500 ETF"
+    asset_class: "etf"
+    units: "USD per share"
+    exercise_style: "american"
+    settlement: "physical"
+    dividend_source: "yfinance"
+    snapshot: true
+    used_for: "Validation pair (American side)"
+
+  - symbol: "^SPX"
+    file_stem: "SPX"
+    name: "S&P 500 index"
+    asset_class: "index"
+    units: "Index points"
+    exercise_style: "european"
+    settlement: "cash"
+    dividend_source: "none"
+    snapshot: true
+    used_for: "Exact Black-Scholes check on real data"
+
+context_series:
+  - symbol: "NG=F"
+    file_stem: "NG_F"
+    name: "Henry Hub front-month futures"
+    asset_class: "futures"
+    units: "USD per MMBtu"
+    exercise_style: "none"
+    settlement: "none"
+    dividend_source: "none"
+    snapshot: false
+    used_for: "US gas price and realised volatility"
+
+  - symbol: "TTF=F"
+    file_stem: "TTF_F"
+    name: "Dutch TTF front-month futures"
+    asset_class: "futures"
+    units: "EUR per MWh"
+    exercise_style: "none"
+    settlement: "none"
+    dividend_source: "none"
+    snapshot: false
+    used_for: "European gas price and realised volatility"
+
+  - symbol: "EURUSD=X"
+    file_stem: "EURUSD_X"
+    name: "Euro-dollar rate"
+    asset_class: "fx"
+    units: "USD per EUR"
+    exercise_style: "none"
+    settlement: "none"
+    dividend_source: "none"
+    snapshot: false
+    used_for: "Converts TTF to USD"
+
+  - symbol: "^IRX"
+    file_stem: "IRX"
+    name: "13-week T-bill yield"
+    asset_class: "rate"
+    units: "Percent per year"
+    exercise_style: "none"
+    settlement: "none"
+    dividend_source: "none"
+    snapshot: false
+    fallback_source: "FRED:DGS3MO"
+    used_for: "Risk-free rate r (fallback: FRED DGS3MO)"
+
+auxiliary:
+  - symbol: "BZ=F"
+    file_stem: "BZ_F"
+    name: "Brent crude front-month futures"
+    asset_class: "futures"
+    units: "USD per bbl"
+    exercise_style: "none"
+    settlement: "none"
+    dividend_source: "none"
+    snapshot: false
+    used_for: "Optional oil-indexed Asian LNG control factor (mitigates missing daily JKM)"
