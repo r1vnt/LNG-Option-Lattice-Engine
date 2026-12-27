@@ -129,3 +129,26 @@ Across the live `2026-12-26` snapshot, Cheniere's 30-day ATM implied volatility 
 Finally, calibrating `SPY` (American) and `^SPX` (European) on the same day across 5 shared monthly expiries confirms sensible, monotonically increasing American put early-exercise premia (`0¢` OTM to `+90¢–+340¢` ITM at $K/S = 1.12$) and closely aligned calibrated SVI smiles:
 
 ![SPY American vs SPX European Validation](../figures/spy_spx_validation.png)
+
+---
+
+## Risk Mitigations, ±10% Dividend Sensitivity & Sources
+
+- **Holiday & snapshot coverage**: Currently `1` full trading-day option snapshot (`2026-12-26`, `29,751` raw contracts across `98` expiries) is captured and scheduled on weekdays at `20:45` UK (`LNG-Option-Snapshot`), with 3-retry exponential backoff, holiday no-op detection, and last-trade-time filtering.
+- **TTF overlap window**: Yahoo Finance's `TTF=F` history starts on **`2017-10-23`** (`2,308` overlapping trading days through `2026-12-24`), whereas `LNG`, `UNG`, and `NG=F` span the full 10 years back to `2016-12-27`. All spread and beta regressions state and use the exact overlap window.
+- **Projected dividend ±10% sensitivity (`LNG` `2027-02-19` call, $S = \$314.60, \sigma = 26.42\%$, ex-date `2027-02-09`)**:
+
+| Strike $K$ | Dividend Scenario | American Call (\$) | European Call (\$) | Early-Exercise Premium (¢) |
+|---:|---|---:|---:|---:|
+| `\$280` (ITM) | `-10%` (`\$0.5625`) | `37.7525` | `37.6114` | `14.12¢` |
+| `\$280` (ITM) | **Base (`\$0.6250`)** | **`37.7386`** | **`37.5556`** | **`18.30¢`** |
+| `\$280` (ITM) | `+10%` (`\$0.6875`) | `37.7267` | `37.4999` | `22.69¢` |
+| `\$315` (ATM) | `-10%` (`\$0.5625`) | `13.4001` | `13.3712` | `2.89¢` |
+| `\$315` (ATM) | **Base (`\$0.6250`)** | **`13.3792`** | **`13.3385`** | **`4.07¢`** |
+| `\$315` (ATM) | `+10%` (`\$0.6875`) | `13.3600` | `13.3058` | `5.43¢` |
+
+Because optimal early exercise absorbs dividend risk on ITM calls, a `±10%` (`±6.25¢`) shock to the projected dividend shifts the `$280` American call by only `±1.3¢` (vs `±5.6¢` for the European call), while shifting the early-exercise premium between `14.1¢` and `22.7¢`.
+
+### Sources
+- [Cheniere Energy quarterly dividend declaration, Form 8-K Exhibit 99.1 (July 2026)](https://www.sec.gov/Archives/edgar/data/0000003570/000000357026000025/cei2026ex991dividendjuly.htm) (`\$0.555` quarterly prior to Q4 2026 raise to `\$0.625`).
+- [Dutch TTF Natural Gas Calendar (`TTF=F`), Yahoo Finance](https://finance.yahoo.com/quote/TTF%3DF) (availability from `2017-10-23` and `EUR/MWh` quotation).

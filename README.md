@@ -95,6 +95,9 @@ LNG-Option-Lattice-Engine/
 - **Free Yahoo Finance quote & futures caveats**: Option quotes can be stale outside US hours (mitigated by ~20:45 UK capture + tiered hygiene filters), and continuous front-month futures (`NG=F`, `TTF=F`) jump on roll dates (mitigated by first-of-month `> 4σ` + calendar/overnight-gap de-rolling and Rogers–Satchell/Bipower estimators).
 - **Hardware-specific timings**: All CPU, OpenMP, and CUDA throughput and VRAM numbers are measured on the specific desktop hardware recorded in [HARDWARE.md](HARDWARE.md). Native `.cu` compilation requires the NVIDIA CUDA Toolkit (`nvcc`), which is optional and disabled by default (`LATTICE_CUDA=OFF`).
 
-## License
+## Sources & License
 
-MIT — see [LICENSE](LICENSE).
+- [Cheniere Energy Quarterly Dividend Declaration (Form 8-K Exhibit 99.1, July 2026)](https://www.sec.gov/Archives/edgar/data/0000003570/000000357026000025/cei2026ex991dividendjuly.htm)
+- [Dutch TTF Natural Gas Futures (`TTF=F`), Yahoo Finance](https://finance.yahoo.com/quote/TTF%3DF) (overlap starting `2017-10-23`, quoted in `EUR/MWh`)
+
+Licensed under the MIT License — see [LICENSE](LICENSE).
