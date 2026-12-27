@@ -1,6 +1,6 @@
 # LNG Option Lattice Engine
 
-[![CI](https://github.com/bradl/LNG-Option-Lattice-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/bradl/LNG-Option-Lattice-Engine/actions/workflows/ci.yml)
+[![CI](https://github.com/r1vnt/LNG-Option-Lattice-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/r1vnt/LNG-Option-Lattice-Engine/actions/workflows/ci.yml)
 
 **A GPU-accelerated, differentiable C++/CUDA/PyTorch binomial lattice engine that measures how discrete dividends drive early exercise in Cheniere Energy (`LNG`) options, and whether the options market prices Cheniere like a US gas producer (`NG=F` / `UNG`) or a US–Europe LNG export spread business (`TTF=F − 1.15 × NG=F`).**
 
