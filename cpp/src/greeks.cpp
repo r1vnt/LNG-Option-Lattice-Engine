@@ -123,7 +123,7 @@ std::vector<Greeks> greeks_fd_batch(const OptionBatch& batch, const TreeConfig& 
 #pragma omp parallel num_threads(threads)
     {
         std::vector<Dividend> local_divs;
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 32)
         for (std::ptrdiff_t idx = 0; idx < static_cast<std::ptrdiff_t>(count); ++idx) {
             const auto i = static_cast<std::size_t>(idx);
             const OptionSpec opt{

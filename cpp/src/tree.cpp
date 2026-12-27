@@ -17,8 +17,9 @@ double peizer_pratt_inv(double z, int n) noexcept {
     const double nf = static_cast<double>(n);
     const double denom = nf + (1.0 / 3.0) + (0.1 / (nf + 1.0));
     const double ratio = z / denom;
-    const double expo = std::exp(-(ratio * ratio) * (nf + (1.0 / 6.0)));
-    const double term = std::sqrt(std::max(0.0, 1.0 - expo));
+    // Use -expm1(-x) to avoid catastrophic cancellation in 1 - exp(-x) near z = 0 (ATM).
+    const double one_minus_e = std::max(0.0, -std::expm1(-(ratio * ratio) * (nf + (1.0 / 6.0))));
+    const double term = std::sqrt(one_minus_e);
     const double sign = (z >= 0.0) ? 1.0 : -1.0;
     return 0.5 + 0.5 * sign * term;
 }

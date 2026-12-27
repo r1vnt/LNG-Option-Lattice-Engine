@@ -17,8 +17,8 @@ def _peizer_pratt_inv(z: torch.Tensor, n: int) -> torch.Tensor:
     nf = float(n)
     denom = nf + (1.0 / 3.0) + (0.1 / (nf + 1.0))
     ratio = z / denom
-    expo = torch.exp(-(ratio * ratio) * (nf + (1.0 / 6.0)))
-    term = torch.sqrt(torch.clamp(1.0 - expo, min=1e-30))
+    one_minus_e = torch.clamp(-torch.expm1(-(ratio * ratio) * (nf + (1.0 / 6.0))), min=1e-30)
+    term = torch.sqrt(one_minus_e)
     sign = torch.where(z >= 0.0, torch.ones_like(z), -torch.ones_like(z))
     return 0.5 + 0.5 * sign * term
 

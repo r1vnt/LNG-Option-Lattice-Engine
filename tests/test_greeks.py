@@ -13,8 +13,9 @@ _DEVICES = [torch.device("cpu")] + ([torch.device("cuda")] if torch.cuda.is_avai
 
 
 @pytest.mark.parametrize("device", _DEVICES)
-def test_autodiff_vs_adjoint_vs_finite_differences(device: torch.device) -> None:
-    _lattice = pytest.importorskip("pricer._lattice")
+def test_autodiff_matches_cpp_adjoint_to_1e10(device: torch.device) -> None:
+    """Hard-max PyTorch autodiff and C++ hand-written AAD agree to 1e-10 on every Greek."""
+    from pricer import _lattice
 
     # 3 distinct regimes:
     # 0: Cheniere (LNG) American call with quarterly discrete dividends
@@ -31,7 +32,65 @@ def test_autodiff_vs_adjoint_vs_finite_differences(device: torch.device) -> None
     per_divs = [[(0.20, 0.625), (0.45, 0.625), (0.70, 0.625)], [], []]
 
     div_offsets, div_times, div_amounts = dividends_to_csr(per_divs)
-    steps = 250
+    steps = 300
+
+    cpp_aad = _lattice.price_adjoint(
+        spots,
+        strikes,
+        mats,
+        rates,
+        yields,
+        vols,
+        is_call,
+        is_amer,
+        div_offsets,
+        div_times,
+        div_amounts,
+        steps,
+    )
+
+    div_t, div_a = dividends_to_padded_tensors(per_divs, device=device, dtype=torch.float64)
+    torch_ag = autodiff_greeks(
+        torch.as_tensor(spots, device=device),
+        torch.as_tensor(strikes, device=device),
+        torch.as_tensor(mats, device=device),
+        torch.as_tensor(rates, device=device),
+        torch.as_tensor(vols, device=device),
+        yield_q=torch.as_tensor(yields, device=device),
+        is_call=torch.as_tensor(is_call.astype(bool), device=device),
+        is_american=torch.as_tensor(is_amer.astype(bool), device=device),
+        div_times=div_t,
+        div_amounts=div_a,
+        steps=steps,
+        smooth_max_temp=None,
+        compute_gamma=True,
+    )
+
+    # Exact 1e-10 agreement between PyTorch autodiff and C++ AAD on all first-order Greeks!
+    for key in ("price", "delta", "vega", "rho", "div_sensitivity"):
+        np.testing.assert_allclose(
+            torch_ag[key].cpu().numpy(), cpp_aad[key], rtol=1e-10, atol=1e-10
+        )
+    assert torch.all(torch_ag["gamma"] > 0.0)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_adjoint_and_autodiff_match_finite_differences_to_1e6(device: torch.device) -> None:
+    """Both C++ AAD and PyTorch autodiff agree with central finite differences to 1e-6."""
+    from pricer import _lattice
+
+    spots = np.array([220.0, 14.5, 100.0], dtype=np.float64)
+    strikes = np.array([195.0, 15.5, 108.0], dtype=np.float64)
+    mats = np.array([1.0, 0.5, 0.75], dtype=np.float64)
+    rates = np.array([0.043, 0.043, 0.055], dtype=np.float64)
+    yields = np.array([0.0, -0.18, 0.0], dtype=np.float64)
+    vols = np.array([0.28, 0.55, 0.28], dtype=np.float64)
+    is_call = np.array([1, 0, 0], dtype=np.uint8)
+    is_amer = np.array([1, 1, 1], dtype=np.uint8)
+    per_divs = [[(0.15, 0.625), (0.40, 0.625), (0.65, 0.625), (0.90, 0.625)], [], []]
+
+    div_offsets, div_times, div_amounts = dividends_to_csr(per_divs)
+    steps = 300
 
     cpp_aad = _lattice.price_adjoint(
         spots,
@@ -60,8 +119,11 @@ def test_autodiff_vs_adjoint_vs_finite_differences(device: torch.device) -> None
         div_times,
         div_amounts,
         steps,
+        spot_rel_bump=1e-6,
+        vol_bump=1e-6,
+        rate_bump=1e-6,
+        div_bump=1e-6,
     )
-
     div_t, div_a = dividends_to_padded_tensors(per_divs, device=device, dtype=torch.float64)
     torch_ag = autodiff_greeks(
         torch.as_tensor(spots, device=device),
@@ -75,31 +137,62 @@ def test_autodiff_vs_adjoint_vs_finite_differences(device: torch.device) -> None
         div_times=div_t,
         div_amounts=div_a,
         steps=steps,
-        smooth_max_temp=1e-4,
+        smooth_max_temp=None,
+        compute_gamma=False,
+    )
+
+    for key in ("price", "delta", "vega", "rho", "div_sensitivity"):
+        np.testing.assert_allclose(cpp_aad[key], cpp_fd[key], rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(
+            torch_ag[key].cpu().numpy(), cpp_fd[key], rtol=1e-6, atol=1e-6
+        )
+
+
+def test_smooth_max_second_order_autograd_gamma_and_cpp_adjoint_gamma() -> None:
+    """Second-order create_graph=True autograd gamma with smooth max vs hard max & C++ gamma."""
+    from pricer import _lattice
+
+    spots = torch.linspace(80.0, 120.0, 21, dtype=torch.float64)
+    # Hard max (tau=0) has piecewise-zero second derivative away from lattice kinks.
+    hard_g = autodiff_greeks(
+        spots,
+        108.0,
+        0.75,
+        0.055,
+        0.28,
+        is_call=False,
+        is_american=True,
+        steps=100,
+        smooth_max_temp=0.0,
         compute_gamma=True,
-    )
+        gamma_mode="autograd",
+    )["gamma"]
+    # Smooth max (tau=0.05) produces smooth, strictly positive second-order autograd gamma!
+    smooth_g = autodiff_greeks(
+        spots,
+        108.0,
+        0.75,
+        0.055,
+        0.28,
+        is_call=False,
+        is_american=True,
+        steps=100,
+        smooth_max_temp=0.05,
+        compute_gamma=True,
+        gamma_mode="autograd",
+    )["gamma"]
 
-    # 1. C++ AAD vs C++ FD
-    np.testing.assert_allclose(cpp_aad["price"], cpp_fd["price"], rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(cpp_aad["delta"], cpp_fd["delta"], rtol=5e-3, atol=1e-3)
-    np.testing.assert_allclose(cpp_aad["vega"], cpp_fd["vega"], rtol=5e-3, atol=5e-3)
-    np.testing.assert_allclose(cpp_aad["rho"], cpp_fd["rho"], rtol=5e-3, atol=5e-3)
-    np.testing.assert_allclose(
-        cpp_aad["div_sensitivity"], cpp_fd["div_sensitivity"], rtol=5e-3, atol=1e-3
-    )
+    assert torch.all(torch.isfinite(hard_g))
+    assert torch.all(torch.isfinite(smooth_g))
+    assert torch.all(smooth_g > 0.0)
+    assert float(smooth_g.max()) > 0.01
 
-    # 2. PyTorch Autodiff vs C++ AAD
-    np.testing.assert_allclose(
-        torch_ag["price"].cpu().numpy(), cpp_aad["price"], rtol=2e-3, atol=5e-2
+    # C++ adjoint_gamma (central diff of two adjoint deltas)
+    cpp_g = _lattice.adjoint_gamma(
+        _lattice.OptionSpec(108.0, 0.75, _lattice.OptionType.Put, _lattice.OptionStyle.American),
+        _lattice.Market(100.0, 0.055, 0.0, 0.28),
+        [],
+        _lattice.TreeConfig(200, _lattice.TreeMethod.CRR),
+        0.01,
     )
-    np.testing.assert_allclose(
-        torch_ag["delta"].cpu().numpy(), cpp_aad["delta"], rtol=5e-3, atol=5e-3
-    )
-    np.testing.assert_allclose(
-        torch_ag["vega"].cpu().numpy(), cpp_aad["vega"], rtol=1e-2, atol=5e-2
-    )
-    np.testing.assert_allclose(torch_ag["rho"].cpu().numpy(), cpp_aad["rho"], rtol=1e-2, atol=5e-2)
-    np.testing.assert_allclose(
-        torch_ag["div_sensitivity"].cpu().numpy(), cpp_aad["div_sensitivity"], rtol=1e-2, atol=5e-3
-    )
-    assert torch.all(torch_ag["gamma"] > 0.0)
+    assert np.isfinite(cpp_g) and cpp_g > 0.01

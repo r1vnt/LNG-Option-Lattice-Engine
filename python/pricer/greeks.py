@@ -21,16 +21,25 @@ def autodiff_greeks(
     div_amounts: torch.Tensor | None = None,
     steps: int = 200,
     method: str = "crr",
-    smooth_max_temp: float | None = 1.0e-3,
+    smooth_max_temp: float | None = None,
     compute_gamma: bool = True,
+    gamma_mode: str = "auto",
     gamma_rel_bump: float = 0.01,
 ) -> dict[str, torch.Tensor]:
     """Compute price, delta, gamma, vega, rho, and dividend sensitivity via PyTorch autograd.
 
     First-order Greeks (``delta``, ``vega``, ``rho``, ``div_sensitivity``) come from a single
-    reverse-mode autograd pass. ``gamma`` uses a scale-invariant central difference of autograd
-    ``delta`` (``h = gamma_rel_bump * S``) so curvature stays accurate and strictly positive
-    across underlyings from ``$14`` (UNG) to ``$6,000`` (^SPX) without blurring prices.
+    reverse-mode ``torch.autograd.grad`` call. With ``smooth_max_temp=None`` (or ``0.0``),
+    first-order Greeks match the C++ hand-written AAD pricer to ~1e-10 in float64.
+
+    Gamma modes:
+      - ``"autograd"``: second-order ``torch.autograd.grad(delta.sum(), (s,))`` with
+        ``create_graph=True`` (smooth and non-zero when ``smooth_max_temp > 0``; piecewise
+        zero away from lattice kinks under hard max ``tau = 0``).
+      - ``"fd_delta"``: scale-invariant central difference of autograd ``delta``
+        (``h = gamma_rel_bump * S``).
+      - ``"auto"`` (default): uses ``"autograd"`` when ``smooth_max_temp > 0`` and
+        ``"fd_delta"`` when using hard max.
     """
     tensors = [
         v
@@ -75,6 +84,20 @@ def autodiff_greeks(
         div_shift = None
         da_param = None
 
+    effective_temp = (
+        float(smooth_max_temp)
+        if (smooth_max_temp is not None and float(smooth_max_temp) > 0.0)
+        else None
+    )
+    mode = gamma_mode.strip().lower()
+    if mode not in {"auto", "autograd", "fd_delta"}:
+        raise ValueError(
+            f"Unsupported gamma_mode={gamma_mode!r}; use 'auto', 'autograd', or 'fd_delta'"
+        )
+    use_second_order_autograd = compute_gamma and (
+        mode == "autograd" or (mode == "auto" and effective_temp is not None)
+    )
+
     price = price_tree_torch(
         s,
         strike,
@@ -88,11 +111,15 @@ def autodiff_greeks(
         div_amounts=da_param,
         steps=steps,
         method=method,
-        smooth_max_temp=smooth_max_temp,
+        smooth_max_temp=effective_temp,
     )
 
     grad_inputs = [s, sig, r] + ([div_shift] if div_shift is not None else [])
-    grads = torch.autograd.grad(outputs=price.sum(), inputs=grad_inputs)
+    grads = torch.autograd.grad(
+        outputs=price.sum(),
+        inputs=grad_inputs,
+        create_graph=use_second_order_autograd,
+    )
 
     delta = grads[0]
     vega = grads[1]
@@ -100,45 +127,50 @@ def autodiff_greeks(
     div_sens = grads[3] if div_shift is not None else torch.zeros_like(price)
 
     if compute_gamma:
-        s_base = s.detach()
-        h = torch.clamp(gamma_rel_bump * s_base, min=1e-4)
-        s_up = (s_base + h).requires_grad_(True)
-        s_dn = torch.clamp(s_base - h, min=1e-6).requires_grad_(True)
-        da_det = da_param.detach() if da_param is not None else None
+        if use_second_order_autograd:
+            gamma = torch.autograd.grad(outputs=delta.sum(), inputs=(s,), allow_unused=True)[0]
+            if gamma is None:
+                gamma = torch.zeros_like(price)
+        else:
+            s_base = s.detach()
+            h = torch.clamp(gamma_rel_bump * s_base, min=1e-4)
+            s_up = (s_base + h).requires_grad_(True)
+            s_dn = torch.clamp(s_base - h, min=1e-6).requires_grad_(True)
+            da_det = da_param.detach() if da_param is not None else None
 
-        p_up = price_tree_torch(
-            s_up,
-            strike,
-            maturity,
-            r.detach(),
-            sig.detach(),
-            yield_q=yield_q,
-            is_call=is_call,
-            is_american=is_american,
-            div_times=div_times,
-            div_amounts=da_det,
-            steps=steps,
-            method=method,
-            smooth_max_temp=smooth_max_temp,
-        )
-        p_dn = price_tree_torch(
-            s_dn,
-            strike,
-            maturity,
-            r.detach(),
-            sig.detach(),
-            yield_q=yield_q,
-            is_call=is_call,
-            is_american=is_american,
-            div_times=div_times,
-            div_amounts=da_det,
-            steps=steps,
-            method=method,
-            smooth_max_temp=smooth_max_temp,
-        )
-        d_up = torch.autograd.grad(p_up.sum(), (s_up,))[0]
-        d_dn = torch.autograd.grad(p_dn.sum(), (s_dn,))[0]
-        gamma = (d_up - d_dn) / (s_up.detach() - s_dn.detach())
+            p_up = price_tree_torch(
+                s_up,
+                strike,
+                maturity,
+                r.detach(),
+                sig.detach(),
+                yield_q=yield_q,
+                is_call=is_call,
+                is_american=is_american,
+                div_times=div_times,
+                div_amounts=da_det,
+                steps=steps,
+                method=method,
+                smooth_max_temp=effective_temp,
+            )
+            p_dn = price_tree_torch(
+                s_dn,
+                strike,
+                maturity,
+                r.detach(),
+                sig.detach(),
+                yield_q=yield_q,
+                is_call=is_call,
+                is_american=is_american,
+                div_times=div_times,
+                div_amounts=da_det,
+                steps=steps,
+                method=method,
+                smooth_max_temp=effective_temp,
+            )
+            d_up = torch.autograd.grad(p_up.sum(), (s_up,))[0]
+            d_dn = torch.autograd.grad(p_dn.sum(), (s_dn,))[0]
+            gamma = (d_up - d_dn) / (s_up.detach() - s_dn.detach())
     else:
         gamma = torch.full_like(price, float("nan"))
 

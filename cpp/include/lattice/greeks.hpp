@@ -19,11 +19,11 @@ struct Greeks {
 };
 
 struct FiniteDiffConfig {
-    double spot_rel_bump{1.0e-3}; // dS = max(spot_rel_bump * S, 1e-4)
-    double vol_bump{1.0e-3};      // dsigma
-    double rate_bump{1.0e-4};     // dr (1 bp)
+    double spot_rel_bump{1.0e-4};  // Relative spot bump: dS = max(1e-4 * S, 1e-4)
+    double vol_bump{1.0e-4};       // Absolute volatility bump: dsigma = 1e-4
+    double rate_bump{1.0e-4};      // Absolute rate bump: dr = 1e-4 (1 bp)
     double time_bump{1.0 / 365.0}; // dT (1 calendar day)
-    double div_bump{1.0e-3};      // Parallel cash dividend bump dD
+    double div_bump{1.0e-4};       // Parallel cash dividend bump dD = 1e-4
 };
 
 /// Compute price and central finite-difference Greeks for a single option.

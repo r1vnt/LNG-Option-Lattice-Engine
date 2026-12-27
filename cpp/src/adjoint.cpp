@@ -30,7 +30,8 @@ std::pair<double, double> peizer_pratt_val_and_deriv(double z, int n) noexcept {
     const double c = (nf + (1.0 / 6.0)) / (denom * denom);
     const double cz2 = c * z * z;
     const double expo = std::exp(-cz2);
-    const double one_minus_e = std::max(0.0, 1.0 - expo);
+    // Use -expm1(-cz2) to preserve full float64 precision near z = 0 (ATM).
+    const double one_minus_e = std::max(0.0, -std::expm1(-cz2));
     const double root = std::sqrt(one_minus_e);
     const double sign = (z >= 0.0) ? 1.0 : -1.0;
     const double val = 0.5 + 0.5 * sign * root;
@@ -48,10 +49,27 @@ std::pair<double, double> peizer_pratt_val_and_deriv(double z, int n) noexcept {
 struct AdjointWorkspace {
     std::vector<double> pv_rem;
     std::vector<double> v_tape;
-    std::vector<std::uint8_t> ex_flags;
+    // Bit-packed exercise flags: 1 bit per node -> (N+1)(N+2)/2 bits (~62 KB at N = 1,000).
+    std::vector<std::uint64_t> ex_bits;
     std::vector<double> adj_cur;
     std::vector<double> adj_next;
     std::vector<double> bar_pv_rem;
+
+    void resize_flags(std::size_t total_nodes) {
+        const std::size_t n_words = (total_nodes + 63U) / 64U;
+        if (ex_bits.size() < n_words) {
+            ex_bits.resize(n_words);
+        }
+        std::fill_n(ex_bits.begin(), n_words, 0ULL);
+    }
+
+    inline void set_exercised(std::size_t idx) noexcept {
+        ex_bits[idx >> 6U] |= (1ULL << (idx & 63U));
+    }
+
+    inline bool is_exercised(std::size_t idx) const noexcept {
+        return ((ex_bits[idx >> 6U] >> (idx & 63U)) & 1ULL) != 0ULL;
+    }
 };
 
 AdjointResult price_adjoint_impl(const OptionSpec& option, const Market& market,
@@ -90,14 +108,13 @@ AdjointResult price_adjoint_impl(const OptionSpec& option, const Market& market,
         fill_pv_dividends_schedule(dividends, market.rate, option.maturity, n, ws.pv_rem);
     }
 
-    // Forward pass: reuse workspace triangular tape for V_{k,j} and exercise flags.
+    // Forward pass: reuse workspace triangular tape for V_{k,j} and bit-packed exercise flags.
     const std::size_t total_nodes = tri_offset(n + 1);
     if (ws.v_tape.size() < total_nodes) {
         ws.v_tape.resize(total_nodes);
-        ws.ex_flags.resize(total_nodes);
     }
+    ws.resize_flags(total_nodes);
     double* const v_tape = ws.v_tape.data();
-    std::uint8_t* const ex_flags = ws.ex_flags.data();
 
     // Terminal layer k = n.
     {
@@ -108,16 +125,15 @@ AdjointResult price_adjoint_impl(const OptionSpec& option, const Market& market,
             const double payoff = is_call ? (spot_j - strike) : (strike - spot_j);
             if (payoff > 0.0) {
                 v_tape[base_n + ju] = payoff;
-                ex_flags[base_n + ju] = 1U;
+                ws.set_exercised(base_n + ju);
             } else {
                 v_tape[base_n + ju] = 0.0;
-                ex_flags[base_n + ju] = 0U;
             }
             spot_j *= ratio;
         }
     }
 
-    // Backward induction storing tape and exercise decisions.
+    // Backward induction storing tape and bit-packed exercise decisions.
     for (int k = n - 1; k >= 0; --k) {
         const std::size_t base_k = tri_offset(k);
         const std::size_t base_next = tri_offset(k + 1);
@@ -133,15 +149,13 @@ AdjointResult price_adjoint_impl(const OptionSpec& option, const Market& market,
                 const double ex = is_call ? (full_spot - strike) : (strike - full_spot);
                 if (ex > cont && ex > 0.0) {
                     v_tape[base_k + ju] = ex;
-                    ex_flags[base_k + ju] = 1U;
+                    ws.set_exercised(base_k + ju);
                 } else {
                     v_tape[base_k + ju] = cont;
-                    ex_flags[base_k + ju] = 0U;
                 }
                 s_node *= ratio;
             } else {
                 v_tape[base_k + ju] = cont;
-                ex_flags[base_k + ju] = 0U;
             }
         }
     }
@@ -182,7 +196,7 @@ AdjointResult price_adjoint_impl(const OptionSpec& option, const Market& market,
             const auto ju = static_cast<std::size_t>(j);
             const double w = ws.adj_cur[ju];
             if (w != 0.0) {
-                if (ex_flags[base_k + ju] != 0U) {
+                if (ws.is_exercised(base_k + ju)) {
                     const double w_phi = w * phi;
                     bar_s_star += w_phi * m_kj;
                     if (has_amer_divs) {
@@ -214,7 +228,7 @@ AdjointResult price_adjoint_impl(const OptionSpec& option, const Market& market,
         for (int j = 0; j <= n; ++j) {
             const auto ju = static_cast<std::size_t>(j);
             const double w = ws.adj_cur[ju];
-            if (w != 0.0 && ex_flags[base_n + ju] != 0U) {
+            if (w != 0.0 && ws.is_exercised(base_n + ju)) {
                 const double w_phi = w * phi;
                 bar_s_star += w_phi * m_nj;
                 const double w_phi_s = w_phi * s_star * m_nj;
@@ -356,6 +370,22 @@ AdjointResult price_adjoint(const OptionSpec& option, const Market& market,
     return price_adjoint_impl(option, market, dividends, config, ws);
 }
 
+double adjoint_gamma(const OptionSpec& option, const Market& market,
+                     std::span<const Dividend> dividends, const TreeConfig& config,
+                     double spot_rel_bump) {
+    // Central difference of two adjoint deltas (two extra AAD passes).
+    const double ds = std::max(spot_rel_bump * market.spot, 1.0e-4);
+    Market m_up = market;
+    Market m_dn = market;
+    m_up.spot = market.spot + ds;
+    m_dn.spot = std::max(market.spot - ds, 1.0e-6);
+
+    AdjointWorkspace ws;
+    const double d_up = price_adjoint_impl(option, m_up, dividends, config, ws).delta;
+    const double d_dn = price_adjoint_impl(option, m_dn, dividends, config, ws).delta;
+    return (d_up - d_dn) / (m_up.spot - m_dn.spot);
+}
+
 std::vector<AdjointResult> price_adjoint_batch(const OptionBatch& batch, const TreeConfig& config,
                                                int num_threads) {
     batch.validate();
@@ -373,7 +403,7 @@ std::vector<AdjointResult> price_adjoint_batch(const OptionBatch& batch, const T
     {
         std::vector<Dividend> local_divs;
         AdjointWorkspace ws;
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 32)
         for (std::ptrdiff_t idx = 0; idx < static_cast<std::ptrdiff_t>(count); ++idx) {
             const auto i = static_cast<std::size_t>(idx);
             const OptionSpec opt{

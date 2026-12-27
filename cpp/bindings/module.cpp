@@ -303,14 +303,20 @@ PYBIND11_MODULE(_lattice, m) {
            const std::optional<Int32Array>& div_offsets,
            const std::optional<DoubleArray>& div_times,
            const std::optional<DoubleArray>& div_amounts, int steps, lattice::TreeMethod method,
-           int num_threads) {
+           int num_threads, double spot_rel_bump, double vol_bump, double rate_bump,
+           double div_bump) {
             auto batch = build_batch_from_numpy(spots, strikes, maturities, rates, yields,
                                                 volatilities, is_call, is_american, div_offsets,
                                                 div_times, div_amounts);
+            lattice::FiniteDiffConfig fd_cfg{};
+            fd_cfg.spot_rel_bump = spot_rel_bump;
+            fd_cfg.vol_bump = vol_bump;
+            fd_cfg.rate_bump = rate_bump;
+            fd_cfg.div_bump = div_bump;
             std::vector<lattice::Greeks> out;
             {
                 py::gil_scoped_release release;
-                out = lattice::greeks_fd_batch(batch, lattice::TreeConfig{steps, method}, {},
+                out = lattice::greeks_fd_batch(batch, lattice::TreeConfig{steps, method}, fd_cfg,
                                                num_threads);
             }
             const std::size_t n = out.size();
@@ -338,7 +344,9 @@ PYBIND11_MODULE(_lattice, m) {
         py::arg("yields"), py::arg("volatilities"), py::arg("is_call"), py::arg("is_american"),
         py::arg("div_offsets") = std::nullopt, py::arg("div_times") = std::nullopt,
         py::arg("div_amounts") = std::nullopt, py::arg("steps") = 200,
-        py::arg("method") = lattice::TreeMethod::CRR, py::arg("num_threads") = 0);
+        py::arg("method") = lattice::TreeMethod::CRR, py::arg("num_threads") = 0,
+        py::arg("spot_rel_bump") = 1.0e-4, py::arg("vol_bump") = 1.0e-4,
+        py::arg("rate_bump") = 1.0e-4, py::arg("div_bump") = 1.0e-4);
 
     // Hand-written reverse-mode Adjoint (AAD) pricer (single + batch).
     m.def(
@@ -349,6 +357,17 @@ PYBIND11_MODULE(_lattice, m) {
         },
         py::arg("option"), py::arg("market"), py::arg("dividends") = std::vector<lattice::Dividend>{},
         py::arg("config") = lattice::TreeConfig{});
+
+    m.def(
+        "adjoint_gamma",
+        [](const lattice::OptionSpec& opt, const lattice::Market& mkt,
+           const std::vector<lattice::Dividend>& divs, const lattice::TreeConfig& cfg,
+           double spot_rel_bump) {
+            return lattice::adjoint_gamma(opt, mkt, divs, cfg, spot_rel_bump);
+        },
+        py::arg("option"), py::arg("market"), py::arg("dividends") = std::vector<lattice::Dividend>{},
+        py::arg("config") = lattice::TreeConfig{}, py::arg("spot_rel_bump") = 1.0e-4,
+        "Gamma via central difference of two C++ adjoint delta passes.");
 
     m.def(
         "price_adjoint",

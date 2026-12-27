@@ -17,11 +17,17 @@ struct AdjointResult {
 };
 
 /// Hand-written reverse-mode Adjoint (AAD) binomial pricer.
-/// Forward pass records node values and exercise flags; a single reverse sweep computes
-/// exact price, delta, vega, rho, and discrete dividend sensitivity.
+/// Forward pass records node values and bit-packed exercise flags (~62 KB at N = 1,000);
+/// a single reverse sweep computes exact price, delta, vega, rho, and dividend sensitivity.
 AdjointResult price_adjoint(const OptionSpec& option, const Market& market,
                             std::span<const Dividend> dividends = {},
                             const TreeConfig& config = {});
+
+/// Gamma in C++ via central difference of two adjoint delta passes: (delta(S+dS) - delta(S-dS)) / (2 dS).
+/// Requires two extra adjoint passes (documented as such rather than second-order AAD).
+double adjoint_gamma(const OptionSpec& option, const Market& market,
+                     std::span<const Dividend> dividends = {}, const TreeConfig& config = {},
+                     double spot_rel_bump = 1.0e-4);
 
 /// Batch AAD pricer parallelised over options with OpenMP.
 std::vector<AdjointResult> price_adjoint_batch(const OptionBatch& batch,
