@@ -33,6 +33,14 @@ jobs:
       - name: Lint Python with ruff
         run: ruff check python tests scripts benchmarks
 
+      - name: Cache CMake build directory
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: ${{ runner.os }}-cmake-${{ hashFiles('CMakeLists.txt', 'cpp/CMakeLists.txt', 'cpp/**/*.hpp', 'cpp/**/*.cpp') }}
+          restore-keys: |
+            ${{ runner.os }}-cmake-
+
       - name: Configure and build C++ library, tests, and pybind11 _lattice module
         run: |
           cmake -S . -B build -G Ninja \
@@ -50,5 +58,5 @@ jobs:
       - name: Verify runtime environment (offline)
         run: python scripts/check_env.py --skip-network
 
-      - name: Run pytest suite on CPU (CUDA tests auto-skip)
-        run: pytest -v
+      - name: Run pytest suite on CPU
+        run: pytest -v -m "not cuda"

@@ -1,0 +1,9 @@
+ticker,expiry,n_quotes,method,elapsed_ms,iterations,rmse_price_usd,weighted_loss,min_butterfly_g
+LNG,2027-03-19,17,torch_svi_adam_lbfgs(cuda),94146.6,338,0.1321,0.007599,0.2825
+LNG,2027-03-19,17,scipy_nelder_mead_svi_cpp,465.1,948,0.1319,0.00923,0.2908
+UNG,2027-04-16,10,torch_svi_adam_lbfgs(cuda),91476.0,337,0.0201,0.000392,0.0829
+UNG,2027-04-16,10,scipy_nelder_mead_svi_cpp,241.0,536,0.0234,0.000542,0.5728
+SPY,2027-03-31,40,torch_svi_adam_lbfgs(cuda),89916.2,338,10.1491,0.000497,0.132
+SPY,2027-03-31,40,scipy_nelder_mead_svi_cpp,638.7,1001,8.5077,0.000428,-0.0046
+^SPX,2027-03-19,40,torch_svi_adam_lbfgs(cuda),22065.0,337,92.8058,0.609477,0.2212
+^SPX,2027-03-19,40,scipy_nelder_mead_svi_cpp,383.4,984,11.0147,0.01027,0.1726

@@ -127,3 +127,62 @@ def test_tree_calibration_adam_lbfgs_and_nelder_mead_cpp(device: torch.device) -
     assert abs(cpp_res.volatility - true_vol) < 5e-3
     assert abs(cpp_res.yield_q - true_q) < 5e-3
     assert cpp_res.rmse_price < 5e-3
+
+
+def test_direct_svi_through_tree_calibration_recovers_smile() -> None:
+    """Direct Adam->L-BFGS SVI-through-tree calibration recovers known synthetic smile prices."""
+    from pricer.calibrate import calibrate_svi_slice_nelder_mead_cpp, calibrate_svi_slice_torch
+    from pricer.surface import svi_total_variance
+
+    spot, r, tte = 220.0, 0.043, 0.5
+    fwd = spot * np.exp(r * tte)
+    k_lm = np.linspace(-0.20, 0.20, 15, dtype=np.float64)
+    strikes = fwd * np.exp(k_lm)
+    is_call = (strikes >= fwd).astype(np.uint8)
+
+    true_w = svi_total_variance(k_lm, a=0.032, b=0.08, rho=-0.35, m=0.0, sigma=0.14)
+    true_vols = np.sqrt(true_w / tte)
+
+    dev = torch.device("cpu")
+    with torch.no_grad():
+        mkt_p = price_tree_torch(
+            torch.full((len(strikes),), spot, device=dev, dtype=torch.float64),
+            torch.as_tensor(strikes, device=dev, dtype=torch.float64),
+            torch.full((len(strikes),), tte, device=dev, dtype=torch.float64),
+            torch.full((len(strikes),), r, device=dev, dtype=torch.float64),
+            torch.as_tensor(true_vols, device=dev, dtype=torch.float64),
+            is_call=torch.as_tensor(is_call.astype(bool), device=dev),
+            is_american=True,
+            steps=80,
+        )
+
+    res_t = calibrate_svi_slice_torch(
+        mkt_p,
+        torch.full((len(strikes),), spot, device=dev, dtype=torch.float64),
+        torch.as_tensor(strikes, device=dev, dtype=torch.float64),
+        torch.as_tensor(k_lm, device=dev, dtype=torch.float64),
+        tte,
+        torch.full((len(strikes),), r, device=dev, dtype=torch.float64),
+        is_call=torch.as_tensor(is_call.astype(bool), device=dev),
+        is_american=True,
+        steps=80,
+        adam_steps=150,
+        adam_lr=0.04,
+        lbfgs_steps=40,
+    )
+    res_nm = calibrate_svi_slice_nelder_mead_cpp(
+        mkt_p.cpu().numpy(),
+        np.full(len(strikes), spot),
+        strikes,
+        k_lm,
+        tte,
+        np.full(len(strikes), r),
+        is_call=is_call,
+        is_american=np.ones(len(strikes), dtype=np.uint8),
+        steps=80,
+        max_iter=500,
+    )
+
+    assert res_t.rmse_price < 0.05
+    assert res_nm.rmse_price < 0.10
+    assert res_t.min_butterfly_g >= -1e-2

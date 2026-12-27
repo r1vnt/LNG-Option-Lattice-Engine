@@ -24,13 +24,14 @@ __device__ double dev_peizer_pratt_inv(double z, int n) {
     const double nf = static_cast<double>(n);
     const double denom = nf + (1.0 / 3.0) + (0.1 / (nf + 1.0));
     const double ratio = z / denom;
-    const double expo = exp(-(ratio * ratio) * (nf + (1.0 / 6.0)));
-    const double term = sqrt(fmax(0.0, 1.0 - expo));
+    const double one_minus_e = fmax(0.0, -expm1(-(ratio * ratio) * (nf + (1.0 / 6.0))));
+    const double term = sqrt(one_minus_e);
     const double sign = (z >= 0.0) ? 1.0 : -1.0;
     return 0.5 + 0.5 * sign * term;
 }
 
-/// One CUDA thread block per option; shared memory holds V_cur and V_next (2 * (N + 1) doubles).
+/// One CUDA thread block per option; double-buffered in shared memory (<= 48 KB, N <= ~3,000 in
+/// float64) with automatic global-memory fallback for larger step counts.
 __global__ void binomial_batch_kernel(
     const double* __restrict__ spots, const double* __restrict__ strikes,
     const double* __restrict__ maturities, const double* __restrict__ rates,
@@ -38,7 +39,7 @@ __global__ void binomial_batch_kernel(
     const std::uint8_t* __restrict__ is_call_arr, const std::uint8_t* __restrict__ is_amer_arr,
     const std::int32_t* __restrict__ div_offsets, const double* __restrict__ div_times,
     const double* __restrict__ div_amounts, int has_divs, int steps, int method,
-    double* __restrict__ out_prices) {
+    double* __restrict__ global_buf, int use_shared, double* __restrict__ out_prices) {
     const int i = blockIdx.x;
     const int tid = threadIdx.x;
     const int bdim = blockDim.x;
@@ -104,8 +105,9 @@ __global__ void binomial_batch_kernel(
     const double one_minus_p = 1.0 - p;
 
     extern __shared__ double smem[];
-    double* v_cur = smem;
-    double* v_next = smem + (n + 1);
+    __shared__ double s_pv_rem;
+    double* v_cur = use_shared ? smem : (global_buf + static_cast<std::size_t>(i) * 2U * (n + 1));
+    double* v_next = v_cur + (n + 1);
 
     // Terminal payoffs at k = n.
     for (int j = tid; j <= n; j += bdim) {
@@ -116,19 +118,24 @@ __global__ void binomial_batch_kernel(
     }
     __syncthreads();
 
-    // Backward induction k = n - 1 .. 0.
+    // Backward induction k = n - 1 .. 0 (thread 0 loads per-step dividend PV into shared memory).
     for (int k = n - 1; k >= 0; --k) {
-        double pv_rem = 0.0;
-        if (is_american && d_start < d_end) {
-            const double t_k = static_cast<double>(k) * dt;
-            for (int m = d_start; m < d_end; ++m) {
-                const double tm = div_times[m];
-                const double dm = div_amounts[m];
-                if (dm > 0.0 && tm > t_k + kTimeEps && tm <= T + kTimeEps) {
-                    pv_rem += dm * exp(-r * (tm - t_k));
+        if (tid == 0) {
+            double pv_rem = 0.0;
+            if (is_american && d_start < d_end) {
+                const double t_k = static_cast<double>(k) * dt;
+                for (int m = d_start; m < d_end; ++m) {
+                    const double tm = div_times[m];
+                    const double dm = div_amounts[m];
+                    if (dm > 0.0 && tm > t_k + kTimeEps && tm <= T + kTimeEps) {
+                        pv_rem += dm * exp(-r * (tm - t_k));
+                    }
                 }
             }
+            s_pv_rem = pv_rem;
         }
+        __syncthreads();
+        const double pv_rem = s_pv_rem;
 
         for (int j = tid; j <= k; j += bdim) {
             double val = disc * (p * v_cur[j + 1] + one_minus_p * v_cur[j]);
@@ -179,13 +186,13 @@ std::vector<double> price_batch_cuda(const OptionBatch& batch, const TreeConfig&
             ? (config.steps + 1)
             : config.steps;
     const std::size_t shmem_bytes = 2U * static_cast<std::size_t>(n_eff + 1) * sizeof(double);
-    if (shmem_bytes > 48U * 1024U) {
-        throw std::invalid_argument(
-            "Requested step count exceeds 48 KB shared-memory limit per block (max ~3000 steps)");
-    }
+    // Use fast double-buffered shared memory up to 48 KB (~3,000 steps in float64); fall back to
+    // per-option global memory buffers for larger step counts.
+    const bool use_shared = (shmem_bytes <= 48U * 1024U);
+    const std::size_t launch_shmem = use_shared ? shmem_bytes : 0U;
 
     double *d_spots = nullptr, *d_strikes = nullptr, *d_mats = nullptr, *d_rates = nullptr;
-    double *d_yields = nullptr, *d_vols = nullptr, *d_out = nullptr;
+    double *d_yields = nullptr, *d_vols = nullptr, *d_out = nullptr, *d_global_buf = nullptr;
     std::uint8_t *d_is_call = nullptr, *d_is_amer = nullptr;
     std::int32_t* d_div_offsets = nullptr;
     double *d_div_times = nullptr, *d_div_amounts = nullptr;
@@ -205,6 +212,7 @@ std::vector<double> price_batch_cuda(const OptionBatch& batch, const TreeConfig&
         cudaFree(d_div_offsets);
         cudaFree(d_div_times);
         cudaFree(d_div_amounts);
+        cudaFree(d_global_buf);
         cudaFree(d_out);
     };
 
@@ -264,11 +272,18 @@ std::vector<double> price_batch_cuda(const OptionBatch& batch, const TreeConfig&
             }
         }
 
+        if (!use_shared) {
+            check_cuda(
+                cudaMalloc(&d_global_buf, count * 2U * static_cast<std::size_t>(n_eff + 1) *
+                                              sizeof(double)),
+                "cudaMalloc global_buf");
+        }
+
         const int threads = 256;
-        binomial_batch_kernel<<<static_cast<unsigned int>(count), threads, shmem_bytes>>>(
+        binomial_batch_kernel<<<static_cast<unsigned int>(count), threads, launch_shmem>>>(
             d_spots, d_strikes, d_mats, d_rates, d_yields, d_vols, d_is_call, d_is_amer,
             d_div_offsets, d_div_times, d_div_amounts, has_divs ? 1 : 0, config.steps,
-            static_cast<int>(config.method), d_out);
+            static_cast<int>(config.method), d_global_buf, use_shared ? 1 : 0, d_out);
         check_cuda(cudaGetLastError(), "binomial_batch_kernel launch");
         check_cuda(cudaDeviceSynchronize(), "binomial_batch_kernel sync");
 

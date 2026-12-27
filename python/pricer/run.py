@@ -3,21 +3,30 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import torch
 from rich.console import Console
 from rich.table import Table
 
 from pricer.calibrate import calibrate_nelder_mead_cpp, calibrate_torch_adam_lbfgs
 from pricer.config import RuntimeConfig
-from pricer.data import clean_option_chain, load_dividend_schedule, load_snapshot
+from pricer.data import (
+    clean_option_chain,
+    list_snapshot_dates,
+    load_dividend_schedule,
+    load_snapshot,
+)
 from pricer.dividends import chain_dividend_schedules, dividends_between
 from pricer.forward import attach_implied_forwards, estimate_implied_forwards
 from pricer.implied_vol import implied_vol_cpp, implied_vol_torch
-from pricer.surface import fit_svi_surface
+from pricer.plots import PALETTE, apply_plot_style, save_figure
+from pricer.surface import fit_svi_surface, svi_implied_vol
 from pricer.underlying import load_underlyings
 
 console = Console()
@@ -32,7 +41,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--ticker", required=True, help="Ticker symbol or stem (e.g. LNG, UNG, SPY, ^SPX)."
     )
     parser.add_argument(
-        "--snapshot-date", default=None, help="Snapshot date YYYY-MM-DD (default: latest)."
+        "--date",
+        "--snapshot-date",
+        dest="snapshot_date",
+        default=None,
+        help="Snapshot date YYYY-MM-DD (default: latest).",
+    )
+    parser.add_argument(
+        "--figures-dir",
+        type=Path,
+        default=Path("figures"),
+        help="Directory for saved smile chart and fit summary CSV.",
     )
     parser.add_argument(
         "--device", default="auto", choices=["auto", "cuda", "cpu"], help="Torch compute device."
@@ -67,12 +86,24 @@ def main(argv: list[str] | None = None) -> int:
     registry = load_underlyings()
     underlying = registry.get(args.ticker)
 
-    data_dir = args.data_dir or rt.collection.data_dir
+    data_dir = Path(args.data_dir) if args.data_dir is not None else Path(rt.collection.data_dir)
+    if args.data_dir is None and not list_snapshot_dates(data_dir):
+        sample_dir = Path("data/sample")
+        if list_snapshot_dates(sample_dir):
+            console.print(
+                "[dim]No local snapshots in data/snapshots/; falling back to committed "
+                "data/sample/[/dim]"
+            )
+            data_dir = sample_dir
     steps = args.steps or rt.tree.steps
     method = args.method or rt.tree.method
 
     raw_chain, meta = load_snapshot(underlying.symbol, args.snapshot_date, data_dir=data_dir)
     div_sched_df = load_dividend_schedule(underlying.symbol, data_dir=data_dir)
+    if div_sched_df is None and underlying.has_dividends:
+        alt_div = data_dir / "history" / "dividends" / f"{underlying.file_stem}_schedule.parquet"
+        if alt_div.exists():
+            div_sched_df = pd.read_parquet(alt_div)
     val_date = date.fromisoformat(meta.snapshot_date)
 
     # Extract full-horizon dividends for hygiene parity check
@@ -230,6 +261,50 @@ def main(argv: list[str] | None = None) -> int:
                 str(res.iterations),
             )
         console.print(cal_table)
+
+    # Save fit summary CSV and smile chart to figures_dir
+    if svi_slices:
+        args.figures_dir.mkdir(parents=True, exist_ok=True)
+        stem = f"{underlying.file_stem}_{meta.snapshot_date}"
+        pd.DataFrame([asdict(s) for s in svi_slices]).to_csv(
+            args.figures_dir / f"{stem}_svi_fit.csv", index=False
+        )
+        apply_plot_style()
+        fig, ax = plt.subplots(figsize=(8.0, 4.5))
+        colors = [PALETTE["lng"], PALETTE["ttf"], PALETTE["ung"], PALETTE["spread"], PALETTE["spy"]]
+        for idx, sl in enumerate(svi_slices[:5]):
+            col = colors[idx % len(colors)]
+            sub = clean[clean["expiry"] == sl.expiry].dropna(subset=["iv_model"])
+            ax.scatter(
+                sub["log_forward_moneyness"],
+                sub["iv_model"] * 100.0,
+                color=col,
+                s=22,
+                alpha=0.75,
+            )
+            k_line = np.linspace(
+                float(sub["log_forward_moneyness"].min()),
+                float(sub["log_forward_moneyness"].max()),
+                80,
+            )
+            ax.plot(
+                k_line,
+                svi_implied_vol(k_line, sl) * 100.0,
+                color=col,
+                linewidth=1.8,
+                label=f"{sl.expiry} (T={sl.maturity:.2f}y, RMSE={sl.rmse_vol * 100:.2f}%)",
+            )
+        ax.set_title(f"{underlying.symbol} Calibrated SVI Smiles ({meta.snapshot_date})")
+        ax.set_xlabel("Log-Forward Moneyness ln(K / F)")
+        ax.set_ylabel("Implied Volatility (%)")
+        ax.legend(loc="best", fontsize=8.0)
+        save_figure(
+            fig, f"{stem}_smile", figures_dir=args.figures_dir, formats=("png",), close=True
+        )
+        console.print(
+            f"[green]Saved {args.figures_dir / (stem + '_smile.png')} and "
+            f"{args.figures_dir / (stem + '_svi_fit.csv')}[/green]"
+        )
 
     return 0
 

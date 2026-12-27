@@ -21,7 +21,10 @@ if sys.platform == "win32":
 from pricer.black_scholes import bs_greeks, bs_implied_vol, bs_price  # noqa: E402
 from pricer.calibrate import (  # noqa: E402
     CalibrationResult,
+    SVICalibrationResult,
     calibrate_nelder_mead_cpp,
+    calibrate_svi_slice_nelder_mead_cpp,
+    calibrate_svi_slice_torch,
     calibrate_torch_adam_lbfgs,
 )
 from pricer.config import (  # noqa: E402
@@ -81,6 +84,7 @@ __all__ = [
     "CalibrationResult",
     "PALETTE",
     "RuntimeConfig",
+    "SVICalibrationResult",
     "SVIParams",
     "Underlying",
     "UnderlyingRegistry",
@@ -94,6 +98,8 @@ __all__ = [
     "build_gas_spread_table",
     "butterfly_g",
     "calibrate_nelder_mead_cpp",
+    "calibrate_svi_slice_nelder_mead_cpp",
+    "calibrate_svi_slice_torch",
     "calibrate_torch_adam_lbfgs",
     "chain_dividend_schedules",
     "clean_option_chain",

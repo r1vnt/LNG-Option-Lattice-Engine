@@ -183,3 +183,46 @@ def test_cross_engine_discrete_dividends_all_backends(method: str) -> None:
             .numpy()
         )
         np.testing.assert_allclose(torch_p, cpp_p, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.cuda
+def test_cross_engine_custom_cuda_kernel_matches_cpp(random_batch_10k: Any) -> None:
+    """Verify optional custom CUDA kernel (_lattice.price_cuda) when compiled with nvcc."""
+    from pricer import _lattice
+
+    if not _lattice.cuda_available():
+        pytest.skip("Native CUDA kernel not compiled (nvcc / LATTICE_CUDA=ON required)")
+
+    b = random_batch_10k
+    steps = 100
+    cpp_p = _lattice.price_batch(
+        b.spots,
+        b.strikes,
+        b.maturities,
+        b.rates,
+        b.yields,
+        b.volatilities,
+        b.is_call,
+        b.is_american,
+        b.div_offsets,
+        b.div_times,
+        b.div_amounts,
+        steps=steps,
+        method=_lattice.TreeMethod.CRR,
+    )
+    cuda_p = _lattice.price_cuda(
+        b.spots,
+        b.strikes,
+        b.maturities,
+        b.rates,
+        b.yields,
+        b.volatilities,
+        b.is_call,
+        b.is_american,
+        b.div_offsets,
+        b.div_times,
+        b.div_amounts,
+        steps=steps,
+        method=_lattice.TreeMethod.CRR,
+    )
+    np.testing.assert_allclose(cuda_p, cpp_p, rtol=1e-6, atol=1e-6)
