@@ -32,6 +32,7 @@ from pricer.config import (  # noqa: E402
 )
 from pricer.data import (  # noqa: E402
     clean_option_chain,
+    clean_option_chain_with_log,
     list_snapshot_dates,
     load_all_snapshots,
     load_dividend_schedule,
@@ -46,7 +47,11 @@ from pricer.dividends import (  # noqa: E402
     dividends_to_padded_tensors,
     project_quarterly_dividends,
 )
-from pricer.forward import attach_implied_forwards, estimate_implied_forwards  # noqa: E402
+from pricer.forward import (  # noqa: E402
+    attach_implied_forwards,
+    compare_forward_vs_dividends,
+    estimate_implied_forwards,
+)
 from pricer.gas import (  # noqa: E402
     build_gas_spread_table,
     compute_bipower_volatility,
@@ -56,6 +61,7 @@ from pricer.gas import (  # noqa: E402
     compute_rolling_betas,
     convert_ttf_to_usd_mmbtu,
     detect_futures_roll_days,
+    filter_first_of_month_roll_jumps,
 )
 from pricer.greeks import autodiff_greeks  # noqa: E402
 from pricer.implied_vol import implied_vol_cpp, implied_vol_torch  # noqa: E402
@@ -91,6 +97,8 @@ __all__ = [
     "calibrate_torch_adam_lbfgs",
     "chain_dividend_schedules",
     "clean_option_chain",
+    "clean_option_chain_with_log",
+    "compare_forward_vs_dividends",
     "compute_bipower_volatility",
     "compute_export_spread",
     "compute_multivariate_rolling_betas",
@@ -102,6 +110,7 @@ __all__ = [
     "dividends_to_csr",
     "dividends_to_padded_tensors",
     "estimate_implied_forwards",
+    "filter_first_of_month_roll_jumps",
     "fit_svi_slice",
     "fit_svi_surface",
     "implied_vol_cpp",

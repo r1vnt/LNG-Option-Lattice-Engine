@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <string>
 #include <vector>
 
 #include "lattice/adjoint.hpp"
@@ -104,8 +107,51 @@ BENCHMARK_MAIN();
 
 #else
 
-int main() {
+int main(int argc, char** argv) {
     using clock = std::chrono::steady_clock;
+
+    // Optional CLI mode for compiler-flag sweep:
+    //   bench_tree --batch-median <batch_size> <steps> <warmup> <repeats>
+    if (argc >= 4 && std::strcmp(argv[1], "--batch-median") == 0) {
+        const auto batch_size = static_cast<std::size_t>(std::stoul(argv[2]));
+        const int steps = std::stoi(argv[3]);
+        const int warmup = (argc >= 5) ? std::stoi(argv[4]) : 3;
+        const int repeats = (argc >= 6) ? std::stoi(argv[5]) : 10;
+        const auto batch = make_lng_batch(batch_size);
+        const lattice::TreeConfig cfg{steps, lattice::TreeMethod::CRR};
+
+        auto bench_threads = [&](int threads) {
+            for (int w = 0; w < warmup; ++w) {
+                volatile double sink = lattice::price_batch(batch, cfg, threads)[0];
+                (void)sink;
+            }
+            std::vector<double> secs;
+            secs.reserve(static_cast<std::size_t>(repeats));
+            for (int r = 0; r < repeats; ++r) {
+                const auto t0 = clock::now();
+                const auto prices = lattice::price_batch(batch, cfg, threads);
+                const auto t1 = clock::now();
+                volatile double sink = prices[0];
+                (void)sink;
+                secs.push_back(std::chrono::duration<double>(t1 - t0).count());
+            }
+            std::sort(secs.begin(), secs.end());
+            const double med = (repeats % 2 == 1)
+                                   ? secs[static_cast<std::size_t>(repeats / 2)]
+                                   : 0.5 * (secs[static_cast<std::size_t>(repeats / 2 - 1)] +
+                                            secs[static_cast<std::size_t>(repeats / 2)]);
+            return med;
+        };
+
+        const double sec_1t = bench_threads(1);
+        const double sec_all = bench_threads(0);
+        std::cout << std::fixed << std::setprecision(6);
+        std::cout << "1thread," << batch_size << "," << steps << "," << sec_1t << ","
+                  << (static_cast<double>(batch_size) / sec_1t) << "\n";
+        std::cout << "openmp," << batch_size << "," << steps << "," << sec_all << ","
+                  << (static_cast<double>(batch_size) / sec_all) << "\n";
+        return 0;
+    }
 
     std::cout << std::fixed << std::setprecision(3);
     std::cout << "=== LNG Lattice C++ Benchmark (standalone fallback; install Google Benchmark for "

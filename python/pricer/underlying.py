@@ -25,6 +25,8 @@ class Underlying:
     used_for: str
     fallback_source: str | None = None
     is_auxiliary: bool = False
+    dividend_override_ex_date: str | None = None
+    dividend_override_amount: float | None = None
 
     @property
     def is_american(self) -> bool:
@@ -63,6 +65,7 @@ class UnderlyingRegistry:
         )
         for section, is_aux in sections:
             for row in raw.get(section, []):
+                div_ov = row.get("dividend_override") or {}
                 items.append(
                     Underlying(
                         symbol=str(row["symbol"]),
@@ -77,6 +80,14 @@ class UnderlyingRegistry:
                         used_for=str(row.get("used_for", "")),
                         fallback_source=row.get("fallback_source"),
                         is_auxiliary=is_aux,
+                        dividend_override_ex_date=(
+                            str(div_ov["ex_date"]) if div_ov.get("ex_date") else None
+                        ),
+                        dividend_override_amount=(
+                            float(div_ov["amount"])
+                            if div_ov.get("amount") is not None
+                            else None
+                        ),
                     )
                 )
         return cls(tuple(items))

@@ -1,0 +1,5 @@
+﻿flags,threads_mode,batch,N,median_seconds,options_per_second
+-O2,1thread,10000,500,1.831419,5460.246349
+-O2,openmp,10000,500,0.306303,32647.448528
+-O3 -march=native,1thread,10000,500,1.708728,5852.305655
+-O3 -march=native,openmp,10000,500,0.231467,43202.628102

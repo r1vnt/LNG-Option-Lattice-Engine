@@ -1,8 +1,9 @@
 #!/usr/bin/env python
-"""Benchmark peak GPU VRAM (or CPU RAM fallback) for autodiff with and without checkpointing.
+"""Benchmark peak GPU VRAM for autodiff with and without checkpointing, plus max B x N limit.
 
 Outputs:
   - benchmarks/results/memory.csv
+  - benchmarks/results/memory_vram_limit.csv
 """
 
 from __future__ import annotations
@@ -144,12 +145,78 @@ def measure_peak_memory(
     return peak_bytes / (1024.0**2), elapsed_ms
 
 
+def find_max_batch_in_vram(
+    steps: int,
+    *,
+    device: torch.device,
+    dtype: torch.dtype,
+    use_checkpointing: bool,
+    start_batch: int = 1024,
+    cap_batch: int = 131_072,
+) -> dict[str, object]:
+    """Binary search the largest batch B (at fixed N) that fits inside physical GPU VRAM."""
+    total_vram_mb = torch.cuda.get_device_properties(device).total_memory / (1024.0**2)
+    # Keep within physical GDDR6 VRAM (avoid WDDM system-RAM paging on Windows).
+    vram_budget_mb = 0.92 * total_vram_mb
+
+    def _try_batch(b: int) -> tuple[bool, float]:
+        try:
+            peak_mb, _ = measure_peak_memory(
+                b, steps, device=device, dtype=dtype, use_checkpointing=use_checkpointing
+            )
+            return (peak_mb <= vram_budget_mb), peak_mb
+        except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+            if "out of memory" not in str(exc).lower():
+                raise
+            gc.collect()
+            torch.cuda.empty_cache()
+            return False, float("inf")
+
+    lo = 0
+    hi = start_batch
+    best_peak_mb = 0.0
+
+    # 1. Exponential bracket until OOM or physical VRAM budget reached
+    while hi <= cap_batch:
+        ok, peak_mb = _try_batch(hi)
+        if ok:
+            lo = hi
+            best_peak_mb = peak_mb
+            hi *= 2
+        else:
+            break
+
+    # 2. Binary search within (lo, min(hi, cap_batch)] to ~3% resolution
+    right = min(hi, cap_batch)
+    while right - lo > max(128, lo // 32):
+        mid = ((lo + right) // 2 // 64) * 64
+        if mid <= lo:
+            break
+        ok, peak_mb = _try_batch(mid)
+        if ok:
+            lo = mid
+            best_peak_mb = peak_mb
+        else:
+            right = mid
+
+    return {
+        "mode": "checkpointed" if use_checkpointing else "no_checkpoint",
+        "dtype": str(dtype).replace("torch.", ""),
+        "steps": steps,
+        "max_batch": int(lo),
+        "max_batch_x_n": int(lo * steps),
+        "peak_allocated_mb": round(best_peak_mb, 2),
+        "total_vram_mb": round(total_vram_mb, 2),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Benchmark GPU peak VRAM with/without checkpointing."
+        description="Benchmark GPU peak VRAM with/without checkpointing and find max B x N."
     )
     parser.add_argument("--batches", type=int, nargs="+", default=[256, 1024, 4096])
-    parser.add_argument("--steps", type=int, nargs="+", default=[100, 200, 400])
+    parser.add_argument("--steps", type=int, nargs="+", default=[100, 250, 500])
+    parser.add_argument("--limit-steps", type=int, default=500)
     parser.add_argument("--dtype", default="float32", choices=["float32", "float64"])
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = parser.parse_args()
@@ -157,7 +224,6 @@ def main() -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dtype = torch.float64 if args.dtype == "float64" else torch.float32
 
-    # Warm up CUDA allocator once
     if device.type == "cuda":
         run_autodiff_tree(32, 50, device=device, dtype=dtype, use_checkpointing=False)
 
@@ -212,6 +278,28 @@ def main() -> int:
             f"{row['ms_ckpt']:.1f}",
         )
     console.print(table)
+
+    if device.type == "cuda":
+        limit_rows = [
+            find_max_batch_in_vram(
+                args.limit_steps, device=device, dtype=dtype, use_checkpointing=False
+            ),
+            find_max_batch_in_vram(
+                args.limit_steps, device=device, dtype=dtype, use_checkpointing=True
+            ),
+        ]
+        lim_df = pd.DataFrame(limit_rows)
+        lim_df.to_csv(args.results_dir / "memory_vram_limit.csv", index=False)
+
+        t_lim = Table(
+            title=f"Largest Autodiff Batch x N Fitting in GPU VRAM (N={args.limit_steps})"
+        )
+        for col in lim_df.columns:
+            t_lim.add_column(col, justify="right")
+        for _, row in lim_df.iterrows():
+            t_lim.add_row(*[f"{v:,}" if isinstance(v, int) else str(v) for v in row])
+        console.print(t_lim)
+
     return 0
 
 

@@ -24,6 +24,30 @@ from pricer.collectors.prices import (
 )
 
 
+def filter_first_of_month_roll_jumps(
+    returns: pd.Series,
+    *,
+    z_threshold: float = 4.0,
+) -> tuple[pd.Series, pd.Series]:
+    """Drop returns on the first trading day of each month when ``|r_t| > z_threshold * sigma``.
+
+    Returns:
+        ``(filtered_returns, is_roll_jump_mask)`` aligned to ``returns.index``.
+    """
+    idx = pd.to_datetime(returns.index)
+    ym = pd.Series(idx.to_period("M"), index=returns.index)
+    is_first_of_month = ym.ne(ym.shift(1))
+    # Robust dispersion estimate (MAD-scaled std fallback to sample std)
+    clean = returns.dropna()
+    std = float(clean.std(ddof=1)) if len(clean) >= 2 else float("nan")
+    if not np.isfinite(std) or std <= 0.0:
+        is_jump = pd.Series(False, index=returns.index, dtype=bool)
+    else:
+        is_jump = is_first_of_month & (returns.abs() > z_threshold * std)
+    filtered = returns.where(~is_jump, np.nan)
+    return filtered, is_jump
+
+
 def compute_rolling_betas(
     target_series: pd.Series,
     factors_df: pd.DataFrame,
@@ -115,5 +139,6 @@ __all__ = [
     "convert_ttf_to_usd_mmbtu",
     "detect_futures_roll_days",
     "fetch_imf_global_lng_benchmarks",
+    "filter_first_of_month_roll_jumps",
     "flag_roll_day_returns",
 ]

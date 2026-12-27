@@ -24,12 +24,14 @@ def implied_vol_cpp(
     per_option_dividends: Sequence[Sequence[tuple[float, float]]] | None = None,
     steps: int = 200,
     method: str = "crr",
-    vol_low: float = 1e-4,
-    vol_high: float = 4.0,
-    tol: float = 1e-6,
-    max_iter: int = 40,
+    vol_low: float = 0.01,
+    vol_high: float = 3.0,
+    tol: float = 5e-4,
+    max_iter: int = 50,
+    vega_min: float = 1e-6,
     num_threads: int = 0,
-) -> np.ndarray:
+    return_converged: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Invert American/European implied volatility via C++ OpenMP AAD Newton + bisection fallback.
 
     Uses ``pricer._lattice.price_adjoint`` to obtain exact price AND vega in one reverse sweep
@@ -142,16 +144,37 @@ def implied_vol_cpp(
         lo = np.where(active & (diff < 0.0), sigma, lo)
         hi = np.where(active & (diff > 0.0), sigma, hi)
 
-        newton_ok = active & (vega > 1e-8)
+        newton_ok = active & (vega > vega_min)
         cand = np.where(newton_ok, sigma - diff / np.where(newton_ok, vega, 1.0), 0.5 * (lo + hi))
         in_bracket = (cand > lo) & (cand < hi)
         next_sigma = np.where(in_bracket, cand, 0.5 * (lo + hi))
         sigma = np.where(active, next_sigma, sigma)
 
-        if bool((hi[active] - lo[active] <= tol).all()) if active.any() else True:
+        if bool((hi[active] - lo[active] <= min(tol, 1e-6)).all()) if active.any() else True:
             break
 
-    return np.where(valid, sigma, np.nan)
+    # Final convergence check: price error <= tol (or tight bracket) on valid quotes.
+    final_prices = _lattice.price_batch(
+        s,
+        k,
+        t,
+        r,
+        q,
+        sigma,
+        call_u8,
+        amer_u8,
+        div_offsets,
+        div_times,
+        div_amounts,
+        steps,
+        tree_method,
+        num_threads,
+    )
+    conv_flags = valid & (np.abs(final_prices - p_mkt) <= max(tol, 1e-5))
+    iv_out = np.where(valid, sigma, np.nan)
+    if return_converged:
+        return iv_out, conv_flags
+    return iv_out
 
 
 def implied_vol_torch(
@@ -167,11 +190,13 @@ def implied_vol_torch(
     per_option_dividends: Sequence[Sequence[tuple[float, float]]] | None = None,
     steps: int = 200,
     method: str = "crr",
-    vol_low: float = 1e-4,
-    vol_high: float = 4.0,
-    tol: float = 1e-6,
-    max_iter: int = 40,
-) -> torch.Tensor:
+    vol_low: float = 0.01,
+    vol_high: float = 3.0,
+    tol: float = 5e-4,
+    max_iter: int = 50,
+    vega_min: float = 1e-6,
+    return_converged: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """Invert American/European IV via PyTorch batched Newton + bisection (CPU/CUDA)."""
     device = market_prices.device
     dtype = market_prices.dtype
@@ -273,14 +298,33 @@ def implied_vol_torch(
             lo = torch.where(active & (diff < 0.0), sigma, lo)
             hi = torch.where(active & (diff > 0.0), sigma, hi)
 
-            newton_ok = active & (vega > 1e-8)
+            newton_ok = active & (vega > vega_min)
             safe_vega = torch.where(newton_ok, vega, torch.ones_like(vega))
             cand = torch.where(newton_ok, sigma - diff / safe_vega, 0.5 * (lo + hi))
             in_bracket = (cand > lo) & (cand < hi)
             next_sigma = torch.where(in_bracket, cand, 0.5 * (lo + hi))
             sigma = torch.where(active, next_sigma, sigma)
 
-            if active.any() and bool((hi[active] - lo[active] <= tol).all()):
+            if active.any() and bool((hi[active] - lo[active] <= min(tol, 1e-6)).all()):
                 break
 
-    return torch.where(valid, sigma, torch.full_like(sigma, float("nan")))
+    with torch.no_grad():
+        final_p = price_tree_torch(
+            spots,
+            strikes,
+            maturities,
+            rates,
+            sigma,
+            yield_q=yields,
+            is_call=is_call,
+            is_american=is_american,
+            div_times=div_t,
+            div_amounts=div_a,
+            steps=steps,
+            method=method,
+        )
+        conv_flags = valid & ((final_p - market_prices).abs() <= max(tol, 1e-5))
+    iv_out = torch.where(valid, sigma, torch.full_like(sigma, float("nan")))
+    if return_converged:
+        return iv_out, conv_flags
+    return iv_out

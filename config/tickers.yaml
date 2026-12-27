@@ -15,6 +15,10 @@ option_underlyings:
     exercise_style: "american"
     settlement: "physical"
     dividend_source: "yfinance"
+    # Optional manual override once the next quarterly dividend is officially declared:
+    # dividend_override:
+    #   ex_date: "2027-02-05"
+    #   amount: 0.625
     snapshot: true
     used_for: "Headline underlying: discrete dividends, early exercise, gas exposure"
 
