@@ -78,6 +78,7 @@ python scripts/make_figures.py
 ## Development Log
 
 - **Day 1 — C++ core pricer with discrete dividends**: Implemented Merton Black–Scholes (`black_scholes.hpp/.cpp`), escrowed discrete dividends with per-step remaining PV precomputation (`dividends.hpp/.cpp`), and single-buffer backward induction for CRR and odd-step Leisen–Reimer trees (`tree.hpp/.cpp`) with explicit $p \in (0, 1)$ stability guards. Verified 1-cent accuracy at $N = 1{,}000$ (CRR) and $N = 101$ (Leisen–Reimer), exact discrete-dividend European parity, ex-date-only American call early exercise, and negative carry down to $q = -20\%$ across Release and Debug builds.
+- **Day 2 — Batching, OpenMP, zero-copy pybind11 bindings & PyTorch GPU engine**: Added SoA `BatchInput`/`BatchView` with CSR dividends, OpenMP `#pragma omp for schedule(dynamic, 32)` with per-thread `TreeScratch` reuse, zero-copy NumPy `pybind11` bindings with GIL release and `set_num_threads`, and batched `(B, N+1)` PyTorch CPU/CUDA engine. Verified bit-identical thread-count invariance and `< 1e-10` float64 cross-engine agreement across C++, PyTorch CPU, and PyTorch CUDA on 10,000 random options with 0–8 discrete dividends each.
 
 ## Hardware & License
 

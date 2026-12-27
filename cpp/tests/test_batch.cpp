@@ -88,10 +88,10 @@ int main() {
 
     const TreeConfig cfg{150, TreeMethod::CRR};
 
-    // 1. Batch prices must equal single-option price_tree bit-for-bit.
-    const std::vector<double> p_t1 = price_batch(batch, cfg, 1);
-    const std::vector<double> p_t2 = price_batch(batch, cfg, 2);
-    const std::vector<double> p_t4 = price_batch(batch, cfg, 4);
+    // 1. Batch prices must equal single-option price_tree bit-for-bit across 1, 2, and all threads.
+    const std::vector<double> p_t1 = price_batch(batch, 150, Method::CRR, 1);
+    const std::vector<double> p_t2 = price_batch(batch, 150, Method::CRR, 2);
+    const std::vector<double> p_all = price_batch(batch, 150, Method::CRR, 0);
 
     for (std::size_t i = 0; i < batch.size(); ++i) {
         const OptionSpec opt{
@@ -105,7 +105,7 @@ int main() {
 
         check_near(p_t1[i], single, 1.0e-14, "Batch(1 thread) == single price_tree");
         check_near(p_t2[i], p_t1[i], 0.0, "Batch(2 threads) bit-identical to Batch(1 thread)");
-        check_near(p_t4[i], p_t1[i], 0.0, "Batch(4 threads) bit-identical to Batch(1 thread)");
+        check_near(p_all[i], p_t1[i], 0.0, "Batch(all threads) bit-identical to Batch(1 thread)");
     }
 
     // 2. Batch AAD invariance across thread counts.

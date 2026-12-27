@@ -28,6 +28,73 @@ using DoubleArray = py::array_t<double, py::array::c_style | py::array::forcecas
 using UInt8Array = py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>;
 using Int32Array = py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>;
 
+lattice::BatchView make_batch_view_from_numpy(
+    const DoubleArray& spots, const DoubleArray& strikes, const DoubleArray& maturities,
+    const DoubleArray& rates, const DoubleArray& yields, const DoubleArray& volatilities,
+    const UInt8Array& is_call, const UInt8Array& is_american,
+    const std::optional<Int32Array>& div_offsets, const std::optional<DoubleArray>& div_times,
+    const std::optional<DoubleArray>& div_amounts) {
+    const auto b_spots = spots.request();
+    const auto b_strikes = strikes.request();
+    const auto b_maturities = maturities.request();
+    const auto b_rates = rates.request();
+    const auto b_yields = yields.request();
+    const auto b_vols = volatilities.request();
+    const auto b_call = is_call.request();
+    const auto b_amer = is_american.request();
+
+    if (b_spots.ndim != 1 || b_strikes.ndim != 1 || b_maturities.ndim != 1 || b_rates.ndim != 1 ||
+        b_yields.ndim != 1 || b_vols.ndim != 1 || b_call.ndim != 1 || b_amer.ndim != 1) {
+        throw std::invalid_argument("All batch input arrays must be 1D");
+    }
+    const auto n = static_cast<std::size_t>(b_spots.shape[0]);
+    if (static_cast<std::size_t>(b_strikes.shape[0]) != n ||
+        static_cast<std::size_t>(b_maturities.shape[0]) != n ||
+        static_cast<std::size_t>(b_rates.shape[0]) != n ||
+        static_cast<std::size_t>(b_yields.shape[0]) != n ||
+        static_cast<std::size_t>(b_vols.shape[0]) != n ||
+        static_cast<std::size_t>(b_call.shape[0]) != n ||
+        static_cast<std::size_t>(b_amer.shape[0]) != n) {
+        throw std::invalid_argument("All batch input arrays must have the same length");
+    }
+
+    lattice::BatchView view{};
+    view.spots = static_cast<const double*>(b_spots.ptr);
+    view.strikes = static_cast<const double*>(b_strikes.ptr);
+    view.maturities = static_cast<const double*>(b_maturities.ptr);
+    view.rates = static_cast<const double*>(b_rates.ptr);
+    view.yields = static_cast<const double*>(b_yields.ptr);
+    view.volatilities = static_cast<const double*>(b_vols.ptr);
+    view.is_call = static_cast<const std::uint8_t*>(b_call.ptr);
+    view.is_american = static_cast<const std::uint8_t*>(b_amer.ptr);
+    view.count = n;
+
+    if (div_offsets.has_value()) {
+        const auto b_off = div_offsets->request();
+        if (b_off.ndim != 1 || static_cast<std::size_t>(b_off.shape[0]) != n + 1) {
+            throw std::invalid_argument("div_offsets must be a 1D int32 array of length B + 1");
+        }
+        view.div_offsets = static_cast<const std::int32_t*>(b_off.ptr);
+        if (div_times.has_value() && div_amounts.has_value()) {
+            const auto b_dt = div_times->request();
+            const auto b_da = div_amounts->request();
+            if (b_dt.ndim != 1 || b_da.ndim != 1 || b_dt.shape[0] != b_da.shape[0]) {
+                throw std::invalid_argument("div_times and div_amounts must be equal-length 1D");
+            }
+            view.div_times = static_cast<const double*>(b_dt.ptr);
+            view.div_amounts = static_cast<const double*>(b_da.ptr);
+            view.num_dividends = static_cast<std::size_t>(b_dt.shape[0]);
+        } else if (div_times.has_value() || div_amounts.has_value()) {
+            throw std::invalid_argument("Provide both div_times and div_amounts together");
+        }
+    } else if (div_times.has_value() || div_amounts.has_value()) {
+        throw std::invalid_argument("div_offsets is required when div_times/div_amounts are given");
+    }
+
+    view.validate();
+    return view;
+}
+
 lattice::OptionBatch build_batch_from_numpy(
     const DoubleArray& spots, const DoubleArray& strikes, const DoubleArray& maturities,
     const DoubleArray& rates, const DoubleArray& yields, const DoubleArray& volatilities,
@@ -189,7 +256,7 @@ PYBIND11_MODULE(_lattice, m) {
         py::arg("option"), py::arg("market"), py::arg("dividends") = std::vector<lattice::Dividend>{},
         py::arg("config") = lattice::TreeConfig{});
 
-    // Batch pricing (OpenMP CPU).
+    // Batch pricing (OpenMP CPU, zero-copy NumPy input -> preallocated NumPy output).
     m.def(
         "price_batch",
         [](const DoubleArray& spots, const DoubleArray& strikes, const DoubleArray& maturities,
@@ -199,15 +266,18 @@ PYBIND11_MODULE(_lattice, m) {
            const std::optional<DoubleArray>& div_times,
            const std::optional<DoubleArray>& div_amounts, int steps, lattice::TreeMethod method,
            int num_threads) {
-            auto batch = build_batch_from_numpy(spots, strikes, maturities, rates, yields,
-                                                volatilities, is_call, is_american, div_offsets,
-                                                div_times, div_amounts);
-            std::vector<double> out;
+            const auto view = make_batch_view_from_numpy(
+                spots, strikes, maturities, rates, yields, volatilities, is_call, is_american,
+                div_offsets, div_times, div_amounts);
+            DoubleArray out(static_cast<py::ssize_t>(view.size()));
+            auto out_buf = out.request();
+            auto* out_ptr = static_cast<double*>(out_buf.ptr);
             {
                 py::gil_scoped_release release;
-                out = lattice::price_batch(batch, lattice::TreeConfig{steps, method}, num_threads);
+                lattice::price_batch_into(view, out_ptr, lattice::TreeConfig{steps, method},
+                                          num_threads);
             }
-            return vec_to_numpy(out);
+            return out;
         },
         py::arg("spots"), py::arg("strikes"), py::arg("maturities"), py::arg("rates"),
         py::arg("yields"), py::arg("volatilities"), py::arg("is_call"), py::arg("is_american"),
@@ -333,6 +403,8 @@ PYBIND11_MODULE(_lattice, m) {
         return 1;
 #endif
     });
+    m.def("set_num_threads", &lattice::set_num_threads, py::arg("num_threads"),
+          "Set the default OpenMP thread count for subsequent batch calls.");
 
     // Optional CUDA batch pricer.
     m.def("cuda_available", &lattice::cuda_available);

@@ -20,7 +20,7 @@ def _run_torch_chunked(
     method: str,
     chunk_size: int = 2048,
 ) -> np.ndarray:
-    """Evaluate 10,000 options cleanly in bounded memory chunks on CPU or CUDA."""
+    """Evaluate 10,000 options (with discrete dividends) in bounded chunks on CPU or CUDA."""
     n = len(batch.spots)
     out = np.empty(n, dtype=np.float64)
     with torch.no_grad():
@@ -39,6 +39,12 @@ def _run_torch_chunked(
                 is_american=torch.as_tensor(
                     batch.is_american[start:end].astype(bool), device=device
                 ),
+                div_times=torch.as_tensor(
+                    batch.div_times_padded[start:end], device=device, dtype=torch.float64
+                ),
+                div_amounts=torch.as_tensor(
+                    batch.div_amounts_padded[start:end], device=device, dtype=torch.float64
+                ),
                 steps=steps,
                 method=method,
             )
@@ -47,10 +53,29 @@ def _run_torch_chunked(
 
 
 def test_cross_engine_cpp_vs_torch_cpu_10k_options(random_batch_10k: Any) -> None:
-    _lattice = pytest.importorskip("pricer._lattice")
+    from pricer import _lattice
+
     b = random_batch_10k
     steps = 100
 
+    # Confirm set_num_threads works and produces identical results across thread counts.
+    _lattice.set_num_threads(2)
+    cpp_t2 = _lattice.price_batch(
+        b.spots,
+        b.strikes,
+        b.maturities,
+        b.rates,
+        b.yields,
+        b.volatilities,
+        b.is_call,
+        b.is_american,
+        b.div_offsets,
+        b.div_times,
+        b.div_amounts,
+        steps=steps,
+        method=_lattice.TreeMethod.CRR,
+    )
+    _lattice.set_num_threads(_lattice.openmp_max_threads())
     cpp_prices = _lattice.price_batch(
         b.spots,
         b.strikes,
@@ -60,9 +85,14 @@ def test_cross_engine_cpp_vs_torch_cpu_10k_options(random_batch_10k: Any) -> Non
         b.volatilities,
         b.is_call,
         b.is_american,
+        b.div_offsets,
+        b.div_times,
+        b.div_amounts,
         steps=steps,
         method=_lattice.TreeMethod.CRR,
     )
+    np.testing.assert_array_equal(cpp_t2, cpp_prices)
+
     cpu_prices = _run_torch_chunked(b, device=torch.device("cpu"), steps=steps, method="crr")
 
     assert cpp_prices.shape == (10_000,)
@@ -71,7 +101,8 @@ def test_cross_engine_cpp_vs_torch_cpu_10k_options(random_batch_10k: Any) -> Non
 
 @pytest.mark.cuda
 def test_cross_engine_cpp_vs_torch_cuda_10k_options(random_batch_10k: Any) -> None:
-    _lattice = pytest.importorskip("pricer._lattice")
+    from pricer import _lattice
+
     b = random_batch_10k
     steps = 100
 
@@ -84,6 +115,9 @@ def test_cross_engine_cpp_vs_torch_cuda_10k_options(random_batch_10k: Any) -> No
         b.volatilities,
         b.is_call,
         b.is_american,
+        b.div_offsets,
+        b.div_times,
+        b.div_amounts,
         steps=steps,
         method=_lattice.TreeMethod.CRR,
     )

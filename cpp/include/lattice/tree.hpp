@@ -28,12 +28,22 @@ struct ExerciseBoundaryResult {
     std::vector<int> exercise_counts;
 };
 
+struct TreeScratch {
+    std::vector<double> values;
+    std::vector<double> pv_rem;
+};
+
 /// Compute effective step count (Leisen-Reimer rounds even N up to N + 1).
 int effective_steps(int steps, TreeMethod method) noexcept;
 
 /// Build CRR or Leisen-Reimer lattice parameters around escrowed spot S*.
 LatticeParams build_lattice_params(const OptionSpec& option, const Market& market,
                                    std::span<const Dividend> dividends, const TreeConfig& config);
+
+/// Price a single option reusing caller-owned scratch buffers (zero reallocation per call).
+double price_tree(const OptionSpec& option, const Market& market,
+                  std::span<const Dividend> dividends, const TreeConfig& config,
+                  TreeScratch& scratch);
 
 /// Price a single European or American option with optional discrete escrowed dividends.
 /// Uses one reused 1D std::vector<double> for backward induction.

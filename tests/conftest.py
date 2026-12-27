@@ -28,7 +28,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 @dataclass(frozen=True)
 class RandomOptionBatch:
-    """Reproducible random heterogeneous option batch (SoA NumPy arrays)."""
+    """Reproducible random heterogeneous option batch (SoA NumPy arrays + CSR/padded dividends)."""
 
     spots: np.ndarray
     strikes: np.ndarray
@@ -38,30 +38,72 @@ class RandomOptionBatch:
     volatilities: np.ndarray
     is_call: np.ndarray
     is_american: np.ndarray
+    # CSR discrete dividend arrays for zero-copy C++ _lattice.price_batch
+    div_offsets: np.ndarray
+    div_times: np.ndarray
+    div_amounts: np.ndarray
+    # Padded (B, max_divs) arrays for batched PyTorch price_tree_torch
+    div_times_padded: np.ndarray
+    div_amounts_padded: np.ndarray
 
 
 def make_random_option_batch(n: int, seed: int = 2026) -> RandomOptionBatch:
-    """Generate ``n`` realistic mixed European/American, call/put, +/- carry options."""
+    """Generate ``n`` random mixed options with 0-8 discrete dividends each.
+
+    Parameter ranges match the cross-engine validation spec:
+      - spot: 10 to 500
+      - strike: 0.5 to 1.5 x spot
+      - maturity: 1 week (1/52 yr) to 2 years
+      - volatility: 10% to 120%
+      - continuous yield q: -10% to +5%
+      - discrete dividends: 0 to 8 per option at random times in (0, T)
+    """
     rng = np.random.default_rng(seed)
-    spots = rng.uniform(12.0, 600.0, size=n)
-    moneyness = rng.uniform(0.75, 1.25, size=n)
-    strikes = spots * moneyness
-    maturities = rng.uniform(0.08, 1.50, size=n)
-    rates = rng.uniform(0.01, 0.06, size=n)
-    # Cover negative carry (UNG), zero carry, and positive dividend yield (SPY/^SPX).
-    yields = rng.uniform(-0.20, 0.04, size=n)
-    volatilities = rng.uniform(0.14, 0.70, size=n)
+    spots = rng.uniform(10.0, 500.0, size=n).astype(np.float64)
+    moneyness = rng.uniform(0.5, 1.5, size=n)
+    strikes = (spots * moneyness).astype(np.float64)
+    maturities = rng.uniform(1.0 / 52.0, 2.0, size=n).astype(np.float64)
+    rates = rng.uniform(0.01, 0.06, size=n).astype(np.float64)
+    yields = rng.uniform(-0.10, 0.05, size=n).astype(np.float64)
+    volatilities = rng.uniform(0.10, 1.20, size=n).astype(np.float64)
     is_call = rng.integers(0, 2, size=n, dtype=np.uint8)
     is_american = rng.integers(0, 2, size=n, dtype=np.uint8)
+
+    # Vectorised generation of 0..8 discrete dividends per option at sorted random times in (0, T).
+    max_divs = 8
+    n_divs = rng.integers(0, max_divs + 1, size=n)
+    mask = np.arange(max_divs)[None, :] < n_divs[:, None]
+    # Keep times strictly inside (0.02*T, 0.98*T) and modest per-dividend cash so S - PV(D) > 0.
+    raw_u = rng.uniform(0.02, 0.98, size=(n, max_divs))
+    raw_u = np.where(mask, raw_u, 2.0)
+    raw_u.sort(axis=1)
+    div_times_padded = np.where(mask, raw_u * maturities[:, None], 0.0).astype(np.float64)
+    div_amounts_padded = np.where(
+        mask,
+        rng.uniform(0.002, 0.012, size=(n, max_divs)) * spots[:, None],
+        0.0,
+    ).astype(np.float64)
+
+    div_offsets = np.empty(n + 1, dtype=np.int32)
+    div_offsets[0] = 0
+    np.cumsum(n_divs, dtype=np.int32, out=div_offsets[1:])
+    div_times = np.ascontiguousarray(div_times_padded[mask], dtype=np.float64)
+    div_amounts = np.ascontiguousarray(div_amounts_padded[mask], dtype=np.float64)
+
     return RandomOptionBatch(
-        spots=spots,
-        strikes=strikes,
-        maturities=maturities,
-        rates=rates,
-        yields=yields,
-        volatilities=volatilities,
-        is_call=is_call,
-        is_american=is_american,
+        spots=np.ascontiguousarray(spots, dtype=np.float64),
+        strikes=np.ascontiguousarray(strikes, dtype=np.float64),
+        maturities=np.ascontiguousarray(maturities, dtype=np.float64),
+        rates=np.ascontiguousarray(rates, dtype=np.float64),
+        yields=np.ascontiguousarray(yields, dtype=np.float64),
+        volatilities=np.ascontiguousarray(volatilities, dtype=np.float64),
+        is_call=np.ascontiguousarray(is_call, dtype=np.uint8),
+        is_american=np.ascontiguousarray(is_american, dtype=np.uint8),
+        div_offsets=div_offsets,
+        div_times=div_times,
+        div_amounts=div_amounts,
+        div_times_padded=np.ascontiguousarray(div_times_padded, dtype=np.float64),
+        div_amounts_padded=np.ascontiguousarray(div_amounts_padded, dtype=np.float64),
     )
 
 

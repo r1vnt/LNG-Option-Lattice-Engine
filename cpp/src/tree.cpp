@@ -100,7 +100,8 @@ LatticeParams build_lattice_params(const OptionSpec& option, const Market& marke
 }
 
 double price_tree(const OptionSpec& option, const Market& market,
-                  std::span<const Dividend> dividends, const TreeConfig& config) {
+                  std::span<const Dividend> dividends, const TreeConfig& config,
+                  TreeScratch& scratch) {
     if (option.maturity <= 0.0) {
         return intrinsic_value(market.spot, option.strike, option.type);
     }
@@ -130,8 +131,9 @@ double price_tree(const OptionSpec& option, const Market& market,
     const bool is_call = (option.type == OptionType::Call);
     const bool is_american = (option.style == OptionStyle::American);
 
-    // One reused 1D array for backward induction.
-    std::vector<double> values(static_cast<std::size_t>(n + 1));
+    // One reused 1D array for backward induction (reusing caller-supplied scratch buffer).
+    auto& values = scratch.values;
+    values.resize(static_cast<std::size_t>(n + 1));
 
     // Terminal payoffs at k = n (PV_rem(T) = 0).
     double spot_j = s_star * std::pow(d, n);
@@ -141,9 +143,11 @@ double price_tree(const OptionSpec& option, const Market& market,
         spot_j *= ratio;
     }
 
-    std::vector<double> pv_rem;
+    auto& pv_rem = scratch.pv_rem;
     if (is_american && !dividends.empty()) {
         fill_pv_dividends_schedule(dividends, market.rate, option.maturity, n, pv_rem);
+    } else {
+        pv_rem.clear();
     }
 
     // Backward induction from k = n - 1 down to 0.
@@ -168,6 +172,12 @@ double price_tree(const OptionSpec& option, const Market& market,
     }
 
     return values[0];
+}
+
+double price_tree(const OptionSpec& option, const Market& market,
+                  std::span<const Dividend> dividends, const TreeConfig& config) {
+    TreeScratch scratch;
+    return price_tree(option, market, dividends, config, scratch);
 }
 
 ExerciseBoundaryResult price_tree_with_boundary(const OptionSpec& option, const Market& market,

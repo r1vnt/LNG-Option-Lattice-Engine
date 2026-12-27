@@ -11,6 +11,34 @@
 
 namespace lattice {
 
+void BatchView::validate() const {
+    if (count > 0 && (!spots || !strikes || !maturities || !rates || !yields || !volatilities ||
+                      !is_call || !is_american)) {
+        throw std::invalid_argument("BatchView pointers must be non-null when count > 0");
+    }
+
+    if (div_offsets != nullptr) {
+        if (div_offsets[0] != 0) {
+            throw std::invalid_argument("BatchView div_offsets[0] must be 0");
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            if (div_offsets[i] < 0 || div_offsets[i] > div_offsets[i + 1]) {
+                throw std::invalid_argument("BatchView div_offsets must be non-decreasing");
+            }
+        }
+        if (static_cast<std::size_t>(div_offsets[count]) != num_dividends) {
+            throw std::invalid_argument(
+                "BatchView div_offsets[count] must equal num_dividends");
+        }
+        if (num_dividends > 0 && (!div_times || !div_amounts)) {
+            throw std::invalid_argument(
+                "BatchView div_times and div_amounts must be non-null when num_dividends > 0");
+        }
+    } else if (num_dividends > 0) {
+        throw std::invalid_argument("BatchView has dividend data but null div_offsets");
+    }
+}
+
 void OptionBatch::validate() const {
     const std::size_t n = spots.size();
     if (strikes.size() != n || maturities.size() != n || rates.size() != n || yields.size() != n ||
@@ -43,23 +71,57 @@ void OptionBatch::validate() const {
     }
 }
 
-std::vector<double> price_batch(const OptionBatch& batch, const TreeConfig& config,
-                                int num_threads) {
+BatchView OptionBatch::view() const noexcept {
+    BatchView v{};
+    v.spots = spots.data();
+    v.strikes = strikes.data();
+    v.maturities = maturities.data();
+    v.rates = rates.data();
+    v.yields = yields.data();
+    v.volatilities = volatilities.data();
+    v.is_call = is_call.data();
+    v.is_american = is_american.data();
+    v.count = spots.size();
+    if (!div_offsets.empty()) {
+        v.div_offsets = div_offsets.data();
+        v.div_times = div_times.data();
+        v.div_amounts = div_amounts.data();
+        v.num_dividends = div_times.size();
+    }
+    return v;
+}
+
+void set_num_threads(int num_threads) {
+    if (num_threads <= 0) {
+        throw std::invalid_argument("num_threads must be positive");
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(num_threads);
+#else
+    (void)num_threads;
+#endif
+}
+
+void price_batch_into(const BatchView& batch, double* out_prices, const TreeConfig& config,
+                      int num_threads) {
     batch.validate();
     const std::size_t count = batch.size();
-    std::vector<double> prices(count, 0.0);
     if (count == 0) {
-        return prices;
+        return;
+    }
+    if (out_prices == nullptr) {
+        throw std::invalid_argument("out_prices must be non-null");
     }
 
-    const bool has_dividends = !batch.div_offsets.empty();
+    const bool has_dividends = (batch.div_offsets != nullptr);
 
 #ifdef _OPENMP
     const int threads = (num_threads > 0) ? num_threads : omp_get_max_threads();
 #pragma omp parallel num_threads(threads)
     {
+        TreeScratch scratch;
         std::vector<Dividend> local_divs;
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 32)
         for (std::ptrdiff_t idx = 0; idx < static_cast<std::ptrdiff_t>(count); ++idx) {
             const auto i = static_cast<std::size_t>(idx);
             const OptionSpec opt{
@@ -86,11 +148,12 @@ std::vector<double> price_batch(const OptionBatch& batch, const TreeConfig& conf
                 }
             }
 
-            prices[i] = price_tree(opt, mkt, local_divs, config);
+            out_prices[i] = price_tree(opt, mkt, local_divs, config, scratch);
         }
     }
 #else
     (void)num_threads;
+    TreeScratch scratch;
     std::vector<Dividend> local_divs;
     for (std::size_t i = 0; i < count; ++i) {
         const OptionSpec opt{
@@ -115,10 +178,16 @@ std::vector<double> price_batch(const OptionBatch& batch, const TreeConfig& conf
                                               batch.div_amounts[static_cast<std::size_t>(d)]});
             }
         }
-        prices[i] = price_tree(opt, mkt, local_divs, config);
+        out_prices[i] = price_tree(opt, mkt, local_divs, config, scratch);
     }
 #endif
+}
 
+std::vector<double> price_batch(const OptionBatch& batch, const TreeConfig& config,
+                                int num_threads) {
+    batch.validate();
+    std::vector<double> prices(batch.size(), 0.0);
+    price_batch_into(batch.view(), prices.data(), config, num_threads);
     return prices;
 }
 

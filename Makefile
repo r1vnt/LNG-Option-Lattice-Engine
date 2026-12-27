@@ -1,5 +1,6 @@
 PYTHON ?= python
 BUILD_DIR ?= build
+CMAKE_GENERATOR ?= Ninja
 CMAKE_FLAGS ?= -DLATTICE_OPENMP=ON -DLATTICE_CUDA=OFF -DLATTICE_TESTS=ON -DLATTICE_BENCHMARKS=ON -DLATTICE_PYTHON_BINDINGS=ON
 
 .PHONY: help build test bench snapshot figures lint format clean
@@ -7,7 +8,7 @@ CMAKE_FLAGS ?= -DLATTICE_OPENMP=ON -DLATTICE_CUDA=OFF -DLATTICE_TESTS=ON -DLATTI
 help:
 	@echo "Targets:"
 	@echo "  build     Configure and compile C++/CUDA targets in $(BUILD_DIR)/"
-	@echo "  test      Run pytest suite (and CTest when compiled)"
+	@echo "  test      Run C++ CTest/Catch2 suite and Python pytest suite together"
 	@echo "  bench     Run Python/C++/CUDA benchmarks"
 	@echo "  snapshot  Capture evening US option chains, prices, rates, and dividends"
 	@echo "  figures   Generate README charts from collected data and results"
@@ -16,12 +17,13 @@ help:
 	@echo "  clean     Remove build artifacts and caches"
 
 build:
-	cmake -S . -B $(BUILD_DIR) $(CMAKE_FLAGS)
+	cmake -S . -B $(BUILD_DIR) -G "$(CMAKE_GENERATOR)" $(CMAKE_FLAGS)
 	cmake --build $(BUILD_DIR) --config Release --parallel
 
 test:
+	$(PYTHON) -c "import pathlib, subprocess; bd = pathlib.Path('$(BUILD_DIR)'); (subprocess.run(['cmake', '-S', '.', '-B', str(bd), '-G', '$(CMAKE_GENERATOR)', '-DLATTICE_OPENMP=ON', '-DLATTICE_CUDA=OFF', '-DLATTICE_TESTS=ON', '-DLATTICE_PYTHON_BINDINGS=OFF'], check=True) if not (bd / 'CTestTestfile.cmake').exists() else None); subprocess.run(['cmake', '--build', str(bd), '--parallel'], check=True)"
+	ctest --test-dir $(BUILD_DIR) --output-on-failure
 	$(PYTHON) -m pytest -v
-	@if [ -f "$(BUILD_DIR)/CTestTestfile.cmake" ]; then ctest --test-dir $(BUILD_DIR) --output-on-failure; fi
 
 bench:
 	$(PYTHON) benchmarks/bench_convergence.py
